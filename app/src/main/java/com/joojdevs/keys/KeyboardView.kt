@@ -1,0 +1,543 @@
+package com.joojdevs.keys
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.util.SparseArray
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.widget.PopupWindow
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Teclado desenhado direto no Canvas (leve para aparelhos com 4 GB de RAM).
+ *  - visual de teclas arredondadas, estilo Samsung
+ *  - balão de letra ao tocar, estilo Apple
+ *  - segurar a tecla abre as variações (acentos); deslize e solte para escolher
+ *  - multitoque, repetição do apagar, deslizar no espaço move o cursor
+ */
+class KeyboardView(ctx: Context) : View(ctx) {
+
+    interface Listener {
+        fun onText(text: String)
+        fun onKeyCode(code: Int)
+        fun onCursor(delta: Int)
+        fun onGlobeLong()
+    }
+
+    var listener: Listener? = null
+    var theme: KbTheme = KbTheme(false)
+        set(v) { field = v; invalidate() }
+    var haptic = true
+    var showPreview = true
+    var spaceSwipe = true
+    var shiftState = 0          // 0 off, 1 uma vez, 2 caps lock
+        set(v) { if (field != v) { field = v; invalidate() } }
+    var spaceLabel = ""
+        set(v) { field = v; invalidate() }
+    var enterKind = 0           // 0 enter, 1 busca, 2 enviar, 3 próximo/ir, 4 ok
+    var enterAccent = false
+        set(v) { field = v; invalidate() }
+    var rowHeightPx = ctx.dp(52f)
+        set(v) { field = v; requestLayout() }
+
+    private class KR(val key: Key, val row: Int) {
+        var l = 0f; var t = 0f; var r = 0f; var b = 0f
+        var hl = 0f; var hr = 0f
+    }
+
+    private class Ptr {
+        var kr: KR? = null
+        var downX = 0f; var downY = 0f
+        var lastX = 0f; var accum = 0f
+        var cursorMode = false
+        var alt: List<String>? = null
+        var altIdx = 0
+        var longFired = false
+        var longR: Runnable? = null
+        var repeatR: Runnable? = null
+    }
+
+    private var rows: List<List<Key>> = emptyList()
+    private var krows: Array<Array<KR>> = emptyArray()
+    private val ptrs = SparseArray<Ptr>()
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val padTop = ctx.dp(4f)
+    private val padBottom = ctx.dp(6f)
+    private val padSide = ctx.dp(3f)
+    private val gapH = ctx.dp(5f)
+    private val gapV = ctx.dp(8f)
+    private val radius = ctx.dp(8f)
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val ico = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rectF = RectF()
+
+    // popups
+    private var previewPopup: PopupWindow? = null
+    private var previewView: BalloonView? = null
+    private var previewOwner: Ptr? = null
+    private var altPopup: PopupWindow? = null
+    private var altView: AltBar? = null
+    private val loc = IntArray(2)
+
+    // ------------------------------------------------------------------ layout
+
+    fun setLayout(newRows: List<List<Key>>) {
+        dismissPopups()
+        ptrs.clear()
+        rows = newRows
+        krows = Array(rows.size) { r -> Array(rows[r].size) { c -> KR(rows[r][c], r) } }
+        requestLayout()
+        if (width > 0) computeRects(width)
+        invalidate()
+    }
+
+    fun contentHeight(): Int = (rows.size * rowHeightPx + padTop + padBottom).toInt()
+
+    override fun onMeasure(wSpec: Int, hSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(wSpec), contentHeight())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        computeRects(w)
+    }
+
+    private fun computeRects(w: Int) {
+        val avail = w - 2 * padSide
+        for (r in krows.indices) {
+            val row = krows[r]
+            val sum = row.sumOf { it.key.w.toDouble() }.toFloat()
+            val unit = avail / sum
+            var x = padSide
+            val top = padTop + r * rowHeightPx
+            for (kr in row) {
+                val kw = kr.key.w * unit
+                kr.l = x + gapH / 2; kr.r = x + kw - gapH / 2
+                kr.t = top + gapV / 2; kr.b = top + rowHeightPx - gapV / 2
+                x += kw
+            }
+            // áreas de toque contínuas (sem buracos entre teclas)
+            val real = row.filter { !it.key.isSpacer }
+            for ((i, kr) in real.withIndex()) {
+                kr.hl = if (i == 0) 0f else (real[i - 1].r + kr.l) / 2
+                kr.hr = if (i == real.size - 1) w.toFloat() else (kr.r + real[i + 1].l) / 2
+            }
+        }
+    }
+
+    private fun keyAt(x: Float, y: Float): KR? {
+        if (krows.isEmpty()) return null
+        val ri = ((y - padTop) / rowHeightPx).toInt().coerceIn(0, krows.size - 1)
+        for (kr in krows[ri]) {
+            if (kr.key.isSpacer) continue
+            if (x >= kr.hl && x < kr.hr) return kr
+        }
+        return krows[ri].lastOrNull { !it.key.isSpacer }
+    }
+
+    // ------------------------------------------------------------------ desenho
+
+    private fun shifted(s: String) = if (shiftState != 0) s.uppercase() else s
+
+    override fun onDraw(c: Canvas) {
+        c.drawColor(theme.bg)
+        val pressedKrs = ArrayList<KR>(4)
+        for (i in 0 until ptrs.size()) ptrs.valueAt(i).kr?.let { pressedKrs.add(it) }
+
+        for (row in krows) for (kr in row) {
+            val k = kr.key
+            if (k.isSpacer) continue
+            val pressed = pressedKrs.contains(kr)
+            val isEnter = k.code == K.ENTER
+            val isShift = k.code == K.SHIFT
+            val bg = when {
+                isEnter && enterAccent -> if (pressed) theme.accent and 0xCCFFFFFF.toInt() else theme.accent
+                isShift && shiftState == 2 -> theme.accent
+                k.isFn -> if (pressed) theme.fnPressed else theme.fn
+                else -> if (pressed) theme.keyPressed else theme.key
+            }
+            // sombrinha embaixo (dá relevo sem custo)
+            fill.color = theme.shadow
+            rectF.set(kr.l, kr.t + ctxDp(1f), kr.r, kr.b + ctxDp(1f))
+            c.drawRoundRect(rectF, radius, radius, fill)
+            fill.color = bg
+            rectF.set(kr.l, kr.t, kr.r, kr.b)
+            c.drawRoundRect(rectF, radius, radius, fill)
+
+            val cx = (kr.l + kr.r) / 2
+            val cy = (kr.t + kr.b) / 2
+            val onBg = if ((isEnter && enterAccent) || (isShift && shiftState == 2)) theme.onAccent else theme.text
+            when {
+                k.isChar -> {
+                    txt.color = theme.text
+                    txt.textSize = sp(22f)
+                    drawCentered(c, shifted(k.label), cx, cy)
+                    if (k.hint != null) {
+                        txt.color = theme.hint
+                        txt.textSize = sp(10f)
+                        c.drawText(k.hint!!, kr.r - ctxDp(7f), kr.t + ctxDp(14f), txt)
+                    }
+                }
+                k.code == K.SPACE -> {
+                    if (spaceLabel.isNotEmpty()) {
+                        txt.color = theme.hint; txt.textSize = sp(13f)
+                        drawCentered(c, spaceLabel, cx, cy)
+                    }
+                }
+                k.code == K.SHIFT -> {
+                    ico.color = if (shiftState == 1) theme.accent else onBg
+                    Icons.draw(c, when (shiftState) { 1 -> Icons.SHIFT_ON; 2 -> Icons.CAPS; else -> Icons.SHIFT }, cx, cy, ctxDp(22f), ico)
+                }
+                k.code == K.DELETE -> { ico.color = onBg; Icons.draw(c, Icons.DELETE, cx, cy, ctxDp(24f), ico) }
+                k.code == K.GLOBE -> { ico.color = onBg; Icons.draw(c, Icons.GLOBE, cx, cy, ctxDp(20f), ico) }
+                k.code == K.ENTER -> {
+                    ico.color = onBg
+                    val kind = when (enterKind) { 1 -> Icons.SEARCH; 2 -> Icons.SEND; 3 -> Icons.NEXT; 4 -> Icons.CHECK; else -> Icons.ENTER }
+                    Icons.draw(c, kind, cx, cy, ctxDp(22f), ico)
+                }
+                else -> {
+                    txt.color = theme.text; txt.textSize = sp(15f)
+                    drawCentered(c, k.label, cx, cy)
+                }
+            }
+        }
+    }
+
+    private fun ctxDp(v: Float) = context.dp(v)
+    private fun sp(v: Float) = context.sp(v)
+
+    private fun drawCentered(c: Canvas, s: String, cx: Float, cy: Float) {
+        val fm = txt.fontMetrics
+        c.drawText(s, cx, cy - (fm.ascent + fm.descent) / 2, txt)
+    }
+
+    private fun invalidateKey(kr: KR) {
+        invalidate((kr.l - 4).toInt(), (kr.t - 4).toInt(), (kr.r + 4).toInt(), (kr.b + ctxDp(4f)).toInt())
+    }
+
+    // ------------------------------------------------------------------ toque
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = e.actionIndex
+                down(e.getPointerId(i), e.getX(i), e.getY(i))
+            }
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) move(e.getPointerId(i), e.getX(i), e.getY(i))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val i = e.actionIndex
+                up(e.getPointerId(i), e.getX(i))
+            }
+            MotionEvent.ACTION_CANCEL -> cancelAll()
+        }
+        return true
+    }
+
+    private fun tick() {
+        if (haptic) performHapticFeedback(
+            HapticFeedbackConstants.KEYBOARD_TAP,
+            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING or HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+        )
+    }
+
+    private fun down(id: Int, x: Float, y: Float) {
+        val kr = keyAt(x, y) ?: return
+        val p = Ptr()
+        p.kr = kr; p.downX = x; p.downY = y; p.lastX = x
+        ptrs.put(id, p)
+        invalidateKey(kr)
+        tick()
+        when (kr.key.code) {
+            K.DELETE -> {
+                listener?.onKeyCode(K.DELETE)
+                val r = object : Runnable {
+                    override fun run() { listener?.onKeyCode(K.DELETE); tick(); handler.postDelayed(this, 45) }
+                }
+                p.repeatR = r
+                handler.postDelayed(r, 380)
+            }
+            K.SHIFT -> listener?.onKeyCode(K.SHIFT)
+            K.GLOBE -> armLongPress(p, 450) { p.longFired = true; listener?.onGlobeLong() }
+            0 -> {
+                if (showPreview) showBalloon(kr, p)
+                if (kr.key.alts.isNotEmpty()) armLongPress(p, 380) { showAlt(p) }
+            }
+        }
+    }
+
+    private fun armLongPress(p: Ptr, delay: Long, action: () -> Unit) {
+        p.longR?.let { handler.removeCallbacks(it) }
+        val r = Runnable { action() }
+        p.longR = r
+        handler.postDelayed(r, delay)
+    }
+
+    private fun move(id: Int, x: Float, y: Float) {
+        val p = ptrs.get(id) ?: return
+        val kr = p.kr ?: return
+        if (p.alt != null) { updateAlt(p, x); return }
+
+        if (kr.key.code == K.SPACE && spaceSwipe) {
+            if (!p.cursorMode && abs(x - p.downX) > ctxDp(16f)) { p.cursorMode = true; p.lastX = x; p.accum = 0f }
+            if (p.cursorMode) {
+                p.accum += x - p.lastX
+                p.lastX = x
+                val step = ctxDp(11f)
+                val n = (p.accum / step).toInt()
+                if (n != 0) { listener?.onCursor(n); p.accum -= n * step; tick() }
+            }
+            return
+        }
+
+        if (kr.key.isChar) {
+            val nk = keyAt(x, y)
+            if (nk != null && nk !== kr && nk.key.isChar) {
+                p.longR?.let { handler.removeCallbacks(it) }
+                invalidateKey(kr)
+                p.kr = nk
+                invalidateKey(nk)
+                tick()
+                if (showPreview) showBalloon(nk, p)
+                if (nk.key.alts.isNotEmpty()) armLongPress(p, 380) { showAlt(p) }
+            }
+        }
+    }
+
+    private fun up(id: Int, x: Float) {
+        val p = ptrs.get(id) ?: return
+        ptrs.remove(id)
+        p.longR?.let { handler.removeCallbacks(it) }
+        p.repeatR?.let { handler.removeCallbacks(it) }
+        val kr = p.kr
+        if (kr != null) invalidateKey(kr)
+        val alt = p.alt
+        if (alt != null) {
+            listener?.onText(alt[p.altIdx])
+            dismissAlt()
+        } else if (kr != null && !p.cursorMode) {
+            val k = kr.key
+            when {
+                k.isChar -> listener?.onText(shifted(k.label))
+                k.code == K.SPACE -> listener?.onKeyCode(K.SPACE)
+                k.code == K.GLOBE -> if (!p.longFired) listener?.onKeyCode(K.GLOBE)
+                k.code == K.ENTER || k.code == K.SYM || k.code == K.ABC || k.code == K.SYM2 -> listener?.onKeyCode(k.code)
+            }
+        }
+        if (previewOwner === p) dismissPreview()
+    }
+
+    private fun cancelAll() {
+        for (i in 0 until ptrs.size()) {
+            val p = ptrs.valueAt(i)
+            p.longR?.let { handler.removeCallbacks(it) }
+            p.repeatR?.let { handler.removeCallbacks(it) }
+        }
+        ptrs.clear()
+        dismissPopups()
+        invalidate()
+    }
+
+    // ------------------------------------------------------------------ balão estilo Apple
+
+    private inner class BalloonView(c: Context) : View(c) {
+        var label = ""
+        var path = Path()
+        var textX = 0f
+        var textY = 0f
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        private val pad = c.dp(5f)
+        init { setLayerType(LAYER_TYPE_SOFTWARE, null) }
+
+        override fun onDraw(c: Canvas) {
+            paint.color = theme.balloon
+            paint.setShadowLayer(context.dp(3f), 0f, context.dp(1f), theme.shadow)
+            c.save(); c.translate(pad, pad)
+            c.drawPath(path, paint)
+            tp.color = theme.balloonText
+            tp.textSize = context.sp(34f)
+            c.drawText(label, textX, textY, tp)
+            c.restore()
+        }
+    }
+
+    private fun showBalloon(kr: KR, p: Ptr) {
+        if (windowToken == null) return
+        val keyW = kr.r - kr.l
+        val keyH = kr.b - kr.t
+        val ext = ctxDp(12f)
+        val extL = min(ext, max(0f, kr.l - ctxDp(2f)))
+        val extR = min(ext, max(0f, width - kr.r - ctxDp(2f)))
+        val bh = keyH * 1.12f
+        val w = keyW + extL + extR
+        val h = bh + keyH
+        val pad = ctxDp(5f)
+        val rad = ctxDp(11f)
+        val rk = radius
+        val neck = keyH * 0.32f
+        val kl = extL
+        val krr = extL + keyW
+        val kb = h
+
+        val bv = previewView ?: BalloonView(context).also { previewView = it }
+        val path = Path()
+        path.moveTo(kl + rk, kb)
+        path.lineTo(krr - rk, kb)
+        path.quadTo(krr, kb, krr, kb - rk)
+        path.lineTo(krr, bh + neck)
+        path.cubicTo(krr, bh + neck * 0.45f, w, bh + neck * 0.45f, w, bh)
+        path.lineTo(w, rad)
+        path.quadTo(w, 0f, w - rad, 0f)
+        path.lineTo(rad, 0f)
+        path.quadTo(0f, 0f, 0f, rad)
+        path.lineTo(0f, bh)
+        path.cubicTo(0f, bh + neck * 0.45f, kl, bh + neck * 0.45f, kl, bh + neck)
+        path.lineTo(kl, kb - rk)
+        path.quadTo(kl, kb, kl + rk, kb)
+        path.close()
+        bv.path = path
+        bv.label = shifted(kr.key.label)
+        bv.textX = kl + keyW / 2
+        bv.textY = bh * 0.5f + ctxDp(12f)
+        bv.invalidate()
+
+        getLocationInWindow(loc)
+        val px = (loc[0] + kr.l - extL - pad).toInt()
+        val py = (loc[1] + kr.t - bh - pad).toInt()
+        val pw = (w + 2 * pad).toInt()
+        val ph = (h + 2 * pad).toInt()
+        val popup = previewPopup ?: PopupWindow(bv, pw, ph, false).also {
+            it.isTouchable = false
+            it.isClippingEnabled = false
+            it.inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            previewPopup = it
+        }
+        try {
+            if (popup.isShowing) popup.update(px, py, pw, ph) else popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py)
+        } catch (_: Exception) { }
+        previewOwner = p
+    }
+
+    private fun dismissPreview() {
+        try { previewPopup?.dismiss() } catch (_: Exception) { }
+        previewOwner = null
+    }
+
+    // ------------------------------------------------------------------ variações (acentos)
+
+    private inner class AltBar(c: Context) : View(c) {
+        var items: List<String> = emptyList()   // ordem visual
+        var selected = 0                        // índice visual
+        var cellW = 0f
+        private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        private val r = RectF()
+        private val pad = c.dp(5f)
+        init { setLayerType(LAYER_TYPE_SOFTWARE, null) }
+
+        override fun onDraw(c: Canvas) {
+            val w = items.size * cellW
+            val h = height - 2 * pad
+            bg.color = theme.balloon
+            bg.setShadowLayer(context.dp(3f), 0f, context.dp(1f), theme.shadow)
+            r.set(pad, pad, pad + w, pad + h)
+            c.drawRoundRect(r, context.dp(12f), context.dp(12f), bg)
+            bg.clearShadowLayer()
+            for ((i, s) in items.withIndex()) {
+                val l = pad + i * cellW
+                if (i == selected) {
+                    bg.color = theme.accent
+                    r.set(l + context.dp(3f), pad + context.dp(3f), l + cellW - context.dp(3f), pad + h - context.dp(3f))
+                    c.drawRoundRect(r, context.dp(9f), context.dp(9f), bg)
+                }
+                tp.color = if (i == selected) theme.onAccent else theme.text
+                tp.textSize = context.sp(22f)
+                val fm = tp.fontMetrics
+                c.drawText(s, l + cellW / 2, pad + h / 2 - (fm.ascent + fm.descent) / 2, tp)
+            }
+        }
+    }
+
+    private var altLeft = 0f
+    private var altCell = 0f
+    private var altReversed = false
+
+    private fun showAlt(p: Ptr) {
+        val kr = p.kr ?: return
+        if (windowToken == null) return
+        val logical = kr.key.alts.map { shifted(it) }
+        if (logical.isEmpty()) return
+        p.alt = logical
+        p.altIdx = 0
+        p.longFired = true
+        dismissPreview()
+
+        val n = logical.size
+        val cellW = (kr.r - kr.l).coerceIn(ctxDp(38f), ctxDp(46f))
+        val barW = n * cellW
+        val leftHalf = (kr.l + kr.r) / 2 < width / 2f
+        var barLeft = if (leftHalf) kr.l else kr.r - barW
+        barLeft = barLeft.coerceIn(ctxDp(2f), max(ctxDp(2f), width - barW - ctxDp(2f)))
+        altLeft = barLeft; altCell = cellW; altReversed = !leftHalf
+
+        val av = altView ?: AltBar(context).also { altView = it }
+        av.items = if (altReversed) logical.reversed() else logical
+        av.cellW = cellW
+        av.selected = if (altReversed) n - 1 else 0
+        av.invalidate()
+
+        val pad = ctxDp(5f)
+        val barH = ctxDp(52f)
+        getLocationInWindow(loc)
+        val px = (loc[0] + barLeft - pad).toInt()
+        val py = (loc[1] + kr.t - barH - ctxDp(8f) - pad).toInt()
+        val pw = (barW + 2 * pad).toInt()
+        val ph = (barH + 2 * pad).toInt()
+        val popup = altPopup ?: PopupWindow(av, pw, ph, false).also {
+            it.isTouchable = false
+            it.isClippingEnabled = false
+            it.inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            altPopup = it
+        }
+        try {
+            popup.width = pw; popup.height = ph
+            if (popup.isShowing) popup.update(px, py, pw, ph) else popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py)
+        } catch (_: Exception) { }
+        tick()
+    }
+
+    private fun updateAlt(p: Ptr, x: Float) {
+        val alt = p.alt ?: return
+        val n = alt.size
+        val v = ((x - altLeft) / altCell).toInt().coerceIn(0, n - 1)
+        val logical = if (altReversed) n - 1 - v else v
+        if (logical != p.altIdx) {
+            p.altIdx = logical
+            altView?.selected = v
+            altView?.invalidate()
+            tick()
+        }
+    }
+
+    private fun dismissAlt() {
+        try { altPopup?.dismiss() } catch (_: Exception) { }
+    }
+
+    fun dismissPopups() { dismissPreview(); dismissAlt() }
+
+    override fun onDetachedFromWindow() {
+        cancelAll()
+        super.onDetachedFromWindow()
+    }
+}
