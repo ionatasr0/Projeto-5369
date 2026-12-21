@@ -76,11 +76,12 @@ object Layouts {
 
     private fun sym(c: String, w: Float = 1f) = Key(c, 0, w, symAlts[c] ?: emptyList())
 
-    private fun bottom(first: Key): List<Key> = listOf(
-        first,
-        Key("globe", K.GLOBE, 1f),
+    var showGlobe = true
+
+    private fun bottom(first: Key): List<Key> = listOf(first) +
+        (if (showGlobe) listOf(Key("globe", K.GLOBE, 1f)) else emptyList()) + listOf(
         Key(",", 0, 1f),
-        Key(" ", K.SPACE, 4f),
+        Key(" ", K.SPACE, if (showGlobe) 4f else 5f),
         Key(".", 0, 1f, periodAlts),
         Key("enter", K.ENTER, 1.5f),
     )

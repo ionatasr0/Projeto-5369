@@ -95,6 +95,10 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private val rectF = RectF()
 
     // popups
+    var globeOnSpace = false
+    private var fadeGen = 0
+    private var altGen = 0
+    private val balloonCache = HashMap<String, android.graphics.Bitmap>()
     private var previewPopup: PopupWindow? = null
     private var previewView: BalloonView? = null
     private var previewOwner: Ptr? = null
@@ -280,6 +284,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             }
             K.SHIFT -> listener?.onKeyCode(K.SHIFT)
             K.GLOBE -> armLongPress(p, 450) { p.longFired = true; listener?.onGlobeLong() }
+            K.SPACE -> if (globeOnSpace) armLongPress(p, 500) { p.longFired = true; tick(); listener?.onKeyCode(K.GLOBE) }
             0 -> {
                 if (showPreview) showBalloon(kr, p)
                 if (kr.key.alts.isNotEmpty()) armLongPress(p, 380) { showAlt(p) }
@@ -300,7 +305,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         if (p.alt != null) { updateAlt(p, x); return }
 
         if (kr.key.code == K.SPACE && spaceSwipe) {
-            if (!p.cursorMode && abs(x - p.downX) > ctxDp(16f)) { p.cursorMode = true; p.lastX = x; p.accum = 0f }
+            if (!p.cursorMode && abs(x - p.downX) > ctxDp(16f)) { p.longR?.let { handler.removeCallbacks(it) }; p.cursorMode = true; p.lastX = x; p.accum = 0f }
             if (p.cursorMode) {
                 p.accum += x - p.lastX
                 p.lastX = x
@@ -340,7 +345,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             val k = kr.key
             when {
                 k.isChar -> listener?.onText(shifted(k.label))
-                k.code == K.SPACE -> listener?.onKeyCode(K.SPACE)
+                k.code == K.SPACE -> if (!p.longFired) listener?.onKeyCode(K.SPACE)
                 k.code == K.GLOBE -> if (!p.longFired) listener?.onKeyCode(K.GLOBE)
                 k.code == K.ENTER || k.code == K.SYM || k.code == K.ABC || k.code == K.SYM2 -> listener?.onKeyCode(k.code)
             }
@@ -362,25 +367,21 @@ class KeyboardView(ctx: Context) : View(ctx) {
     // ------------------------------------------------------------------ balão estilo Apple
 
     private inner class BalloonView(c: Context) : View(c) {
-        var label = ""
-        var path = Path()
-        var textX = 0f
-        var textY = 0f
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-        private val pad = c.dp(5f)
-        init { setLayerType(LAYER_TYPE_SOFTWARE, null) }
+        var bmp: android.graphics.Bitmap? = null
+        override fun onDraw(c: Canvas) { bmp?.let { c.drawBitmap(it, 0f, 0f, null) } }
+    }
 
-        override fun onDraw(c: Canvas) {
-            paint.color = theme.balloon
-            paint.setShadowLayer(context.dp(3f), 0f, context.dp(1f), theme.shadow)
-            c.save(); c.translate(pad, pad)
-            c.drawPath(path, paint)
-            tp.color = theme.balloonText
-            tp.textSize = context.sp(34f)
-            c.drawText(label, textX, textY, tp)
-            c.restore()
-        }
+    private fun renderBalloon(path: Path, label: String, textX: Float, textY: Float, pw: Int, ph: Int, pad: Float): android.graphics.Bitmap {
+        val bm = android.graphics.Bitmap.createBitmap(pw, ph, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = Canvas(bm)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = theme.balloon
+        paint.setShadowLayer(context.dp(3f), 0f, context.dp(1f), theme.shadow)
+        c.translate(pad, pad)
+        c.drawPath(path, paint)
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = theme.balloonText; textSize = context.sp(34f) }
+        c.drawText(label, textX, textY, tp)
+        return bm
     }
 
     private fun showBalloon(kr: KR, p: Ptr) {
@@ -417,17 +418,20 @@ class KeyboardView(ctx: Context) : View(ctx) {
         path.lineTo(kl, kb - rk)
         path.quadTo(kl, kb, kl + rk, kb)
         path.close()
-        bv.path = path
-        bv.label = shifted(kr.key.label)
-        bv.textX = kl + keyW / 2
-        bv.textY = bh * 0.5f + ctxDp(12f)
-        bv.invalidate()
-
         getLocationInWindow(loc)
         val px = (loc[0] + kr.l - extL - pad).toInt()
         val py = (loc[1] + kr.t - bh - pad).toInt()
         val pw = (w + 2 * pad).toInt()
         val ph = (h + 2 * pad).toInt()
+        val lbl = shifted(kr.key.label)
+        val ck = "$lbl|$pw|$ph|${kl.toInt()}|${theme.balloon}|${theme.balloonText}"
+        var bm = balloonCache[ck]
+        if (bm == null) {
+            if (balloonCache.size > 90) { balloonCache.clear() }
+            bm = renderBalloon(path, lbl, kl + keyW / 2, bh * 0.5f + ctxDp(12f), pw, ph, pad)
+            balloonCache[ck] = bm
+        }
+        if (bv.bmp !== bm) { bv.bmp = bm; bv.invalidate() }
         val popup = previewPopup ?: PopupWindow(bv, pw, ph, false).also {
             it.isTouchable = false
             it.isClippingEnabled = false
@@ -449,19 +453,23 @@ class KeyboardView(ctx: Context) : View(ctx) {
         previewOwner = null
     }
 
-    // animações suaves (entrada rápida, saída em fade), como no teclado da Samsung
+    // animações curtas: entrada quase instantânea e saída em fade; "fadeGen" impede que
+    // um fade antigo feche o balão de uma tecla digitada logo depois (digitação rápida)
     private fun popIn(v: View, pw: Int, ph: Int) {
+        fadeGen++
         v.animate().cancel()
-        v.alpha = 0f; v.scaleX = 0.88f; v.scaleY = 0.88f
-        v.pivotX = pw / 2f; v.pivotY = ph.toFloat()
-        v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(70).start()
+        v.alpha = 0.3f
+        v.animate().alpha(1f).setDuration(45).start()
     }
 
-    private fun settle(v: View) { v.animate().cancel(); v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f }
+    private fun settle(v: View) { fadeGen++; v.animate().cancel(); v.alpha = 1f }
 
     private fun popOut(pop: PopupWindow, v: View) {
+        val g = ++fadeGen
         v.animate().cancel()
-        v.animate().alpha(0f).setDuration(110).withEndAction { try { pop.dismiss() } catch (_: Exception) { } }.start()
+        v.animate().alpha(0f).setDuration(70).withEndAction {
+            if (g == fadeGen && previewOwner == null) try { pop.dismiss() } catch (_: Exception) { }
+        }.start()
     }
 
     // ------------------------------------------------------------------ variações (acentos)
@@ -542,8 +550,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
         try {
             popup.width = pw; popup.height = ph
-            if (popup.isShowing) { settle(av); popup.update(px, py, pw, ph) }
-            else { popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py); popIn(av, pw, ph) }
+            if (popup.isShowing) { altGen++; av.animate().cancel(); av.alpha = 1f; av.scaleX = 1f; av.scaleY = 1f; popup.update(px, py, pw, ph) }
+            else { popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py); altGen++; av.animate().cancel(); av.alpha = 0.3f; av.animate().alpha(1f).setDuration(45).start() }
         } catch (_: Exception) { }
         tick()
     }
@@ -564,8 +572,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun dismissAlt(animated: Boolean = false) {
         val pop = altPopup
         val v = altView
-        if (animated && pop != null && v != null && pop.isShowing) popOut(pop, v)
-        else { v?.animate()?.cancel(); try { pop?.dismiss() } catch (_: Exception) { } }
+        if (animated && pop != null && v != null && pop.isShowing) {
+            val g = ++altGen
+            v.animate().cancel()
+            v.animate().alpha(0f).setDuration(70).withEndAction { if (g == altGen) try { pop.dismiss() } catch (_: Exception) { } }.start()
+        } else { altGen++; v?.animate()?.cancel(); try { pop?.dismiss() } catch (_: Exception) { } }
     }
 
     fun dismissPopups() { dismissPreview(); dismissAlt() }

@@ -206,6 +206,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private fun applyLayout() {
         val k = kb ?: return
+        Layouts.showGlobe = prefs.showGlobe
+        k.globeOnSpace = !prefs.showGlobe
         k.setLayout(Layouts.build(layer, prefs.numberRow || landscape, lang))
         k.shiftState = if (layer == Layer.LETTERS) shift else 0
         k.spaceLabel = if (lang == "pt") "Português" else "English"
