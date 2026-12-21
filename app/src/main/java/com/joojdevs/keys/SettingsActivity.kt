@@ -71,6 +71,7 @@ class SettingsActivity : Activity() {
         root.addView(switch("Aprender o que eu digito", "Palavras e pares ficam só neste aparelho", prefs.learn) { prefs.learn = it })
         root.addView(switch("Maiúscula automática", "No começo das frases", prefs.autoCap) { prefs.autoCap = it })
         root.addView(switch("Dois espaços viram ponto", null, prefs.doubleSpacePeriod) { prefs.doubleSpacePeriod = it })
+        root.addView(switch("Deslizar para digitar", "Passe o dedo pelas letras sem soltar", prefs.gestureTyping) { prefs.gestureTyping = it })
         root.addView(switch("Botão de idioma (globo)", "Se desligar, segure o espaço para trocar de idioma", prefs.showGlobe) { prefs.showGlobe = it })
         root.addView(switch("Linha de números", "Mostra 1 2 3… sempre em cima", prefs.numberRow) { prefs.numberRow = it })
         root.addView(switch("Deslizar na barra de espaço move o cursor", null, prefs.spaceSwipe) { prefs.spaceSwipe = it })

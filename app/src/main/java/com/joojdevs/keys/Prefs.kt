@@ -37,6 +37,7 @@ class Prefs(ctx: Context) {
     var autoCap by BoolPref(sp, "autoCap", true)
     var numberRow by BoolPref(sp, "numberRow", false)
     var showGlobe by BoolPref(sp, "showGlobe", true)
+    var gestureTyping by BoolPref(sp, "gestureTyping", true)
     var clipboardHistory by BoolPref(sp, "clipboardHistory", true)
     var spaceSwipe by BoolPref(sp, "spaceSwipe", true)
     var doubleSpacePeriod by BoolPref(sp, "doubleSpacePeriod", true)

@@ -8,6 +8,7 @@ Teclado Android simples, feito em Kotlin (sem Compose no teclado, para ficar lev
 - **Corretor offline** pt-BR e inglês: autocorreção no espaço, desfaz ao apagar logo em seguida, restaura acentos ("voce" → "você"), aprende as palavras que você digita (só no aparelho), sugestões e próxima palavra
 - Maiúscula automática, dois espaços viram ponto, deslizar na barra de espaço move o cursor, linha de números opcional
 - **Ferramentas** (botão de quatro quadradinhos à esquerda da barra de sugestões):
+  - Deslizar para digitar (swipe) offline
   - Emojis (com recentes), área de transferência com histórico e itens fixados
   - Tradução offline (ML Kit) do texto do campo ou do trecho selecionado
   - Modo de edição de texto (setas, selecionar, palavra a palavra, início/fim, copiar/colar, desfazer/refazer)

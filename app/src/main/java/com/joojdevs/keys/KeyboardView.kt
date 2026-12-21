@@ -14,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.PopupWindow
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -31,6 +32,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         fun onKeyCode(code: Int)
         fun onCursor(delta: Int)
         fun onGlobeLong()
+        fun onGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>)
     }
 
     var listener: Listener? = null
@@ -39,6 +41,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     var haptic = true
     var showPreview = true
     var spaceSwipe = true
+    var gestureTyping = true
     var shiftState = 0          // 0 off, 1 uma vez, 2 caps lock
         set(v) { if (field != v) { field = v; invalidate() } }
     var spaceLabel = ""
@@ -64,6 +67,13 @@ class KeyboardView(ctx: Context) : View(ctx) {
         var longFired = false
         var longR: Runnable? = null
         var repeatR: Runnable? = null
+        var canGesture = false
+        var gesture = false
+        var gx = FloatArray(128); var gy = FloatArray(128); var gn = 0
+        fun addPt(x: Float, y: Float) {
+            if (gn == gx.size) { gx = gx.copyOf(gn * 2); gy = gy.copyOf(gn * 2) }
+            gx[gn] = x; gy[gn] = y; gn++
+        }
     }
 
     private var rows: List<List<Key>> = emptyList()
@@ -96,12 +106,20 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     // popups
     var globeOnSpace = false
-    private var fadeGen = 0
     private var altGen = 0
     private val balloonCache = HashMap<String, android.graphics.Bitmap>()
-    private var previewPopup: PopupWindow? = null
-    private var previewView: BalloonView? = null
-    private var previewOwner: Ptr? = null
+    private inner class BSlot(val view: BalloonView, val popup: PopupWindow) {
+        var owner: Ptr? = null
+        var gen = 0
+        var used = 0L
+    }
+    private val bslots = ArrayList<BSlot>(4)
+    private var useCounter = 0L
+    private val trail = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val trailPath = Path()
+    private var letterPitch = 1f
     private var altPopup: PopupWindow? = null
     private var altView: AltBar? = null
     private val loc = IntArray(2)
@@ -142,6 +160,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 kr.t = top + gapV / 2; kr.b = top + rowHeightPx - gapV / 2
                 x += kw
             }
+            row.firstOrNull { it.key.isChar && it.key.label.length == 1 && it.key.label[0] in 'a'..'z' }?.let { letterPitch = it.r - it.l + gapH }
             // áreas de toque contínuas (sem buracos entre teclas)
             val real = row.filter { !it.key.isSpacer }
             for ((i, kr) in real.withIndex()) {
@@ -168,7 +187,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     override fun onDraw(c: Canvas) {
         c.drawColor(theme.bg)
         val pressedKrs = ArrayList<KR>(4)
-        for (i in 0 until ptrs.size()) ptrs.valueAt(i).kr?.let { pressedKrs.add(it) }
+        for (i in 0 until ptrs.size()) ptrs.valueAt(i).let { if (!it.gesture) it.kr?.let { k -> pressedKrs.add(k) } }
 
         for (row in krows) for (kr in row) {
             val k = kr.key
@@ -227,6 +246,19 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 }
             }
         }
+        // rastro do deslizar para digitar
+        for (i in 0 until ptrs.size()) {
+            val p = ptrs.valueAt(i)
+            if (!p.gesture || p.gn < 2) continue
+            trailPath.reset()
+            val from = maxOf(0, p.gn - 90)   // só o pedaço mais recente, como no Samsung
+            trailPath.moveTo(p.gx[from], p.gy[from])
+            for (j in from + 1 until p.gn) trailPath.lineTo(p.gx[j], p.gy[j])
+            trail.color = theme.accent
+            trail.alpha = 200
+            trail.strokeWidth = ctxDp(5f)
+            c.drawPath(trailPath, trail)
+        }
     }
 
     private fun ctxDp(v: Float) = context.dp(v)
@@ -267,9 +299,13 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
 
     private fun down(id: Int, x: Float, y: Float) {
+        for (i in 0 until ptrs.size()) if (ptrs.valueAt(i).gesture) return   // deslizando: ignora outro dedo
         val kr = keyAt(x, y) ?: return
+        for (i in 0 until ptrs.size()) ptrs.valueAt(i).canGesture = false
         val p = Ptr()
         p.kr = kr; p.downX = x; p.downY = y; p.lastX = x
+        p.canGesture = gestureTyping && ptrs.size() == 0 && kr.key.isChar && kr.key.label.length == 1 && kr.key.label[0] in 'a'..'z'
+        if (p.canGesture) p.addPt(x, y)
         ptrs.put(id, p)
         invalidateKey(kr)
         tick()
@@ -316,6 +352,17 @@ class KeyboardView(ctx: Context) : View(ctx) {
             return
         }
 
+        if (p.canGesture) {
+            p.addPt(x, y)
+            if (!p.gesture && ptrs.size() == 1 && hypot(x - p.downX, y - p.downY) > letterPitch * 0.85f) {
+                p.gesture = true
+                p.longR?.let { handler.removeCallbacks(it) }
+                dismissPreviewFor(p, false)
+                invalidateKey(kr)
+            }
+            if (p.gesture) { invalidate(); return }
+        }
+
         if (kr.key.isChar) {
             val nk = keyAt(x, y)
             if (nk != null && nk !== kr && nk.key.isChar) {
@@ -335,6 +382,22 @@ class KeyboardView(ctx: Context) : View(ctx) {
         ptrs.remove(id)
         p.longR?.let { handler.removeCallbacks(it) }
         p.repeatR?.let { handler.removeCallbacks(it) }
+        if (p.gesture) {
+            invalidate()
+            if (p.gn >= 2 && krows.isNotEmpty()) {
+                val rh = rowHeightPx
+                val xs = FloatArray(p.gn) { p.gx[it] / letterPitch }
+                val ys = FloatArray(p.gn) { (p.gy[it] - padTop) / rh }
+                val centers = HashMap<Char, FloatArray>(32)
+                for (row in krows) for (k in row) {
+                    val l = k.key.label
+                    if (k.key.isChar && l.length == 1 && l[0] in 'a'..'z')
+                        centers[l[0]] = floatArrayOf((k.l + k.r) / 2 / letterPitch, ((k.t + k.b) / 2 - padTop) / rh)
+                }
+                listener?.onGesture(xs, ys, centers)
+            }
+            return
+        }
         val kr = p.kr
         if (kr != null) invalidateKey(kr)
         val alt = p.alt
@@ -350,7 +413,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 k.code == K.ENTER || k.code == K.SYM || k.code == K.ABC || k.code == K.SYM2 -> listener?.onKeyCode(k.code)
             }
         }
-        if (previewOwner === p) dismissPreview(true)
+        dismissPreviewFor(p, true)
     }
 
     private fun cancelAll() {
@@ -402,7 +465,6 @@ class KeyboardView(ctx: Context) : View(ctx) {
         val krr = extL + keyW
         val kb = h
 
-        val bv = previewView ?: BalloonView(context).also { previewView = it }
         val path = Path()
         path.moveTo(kl + rk, kb)
         path.lineTo(krr - rk, kb)
@@ -431,45 +493,65 @@ class KeyboardView(ctx: Context) : View(ctx) {
             bm = renderBalloon(path, lbl, kl + keyW / 2, bh * 0.5f + ctxDp(12f), pw, ph, pad)
             balloonCache[ck] = bm
         }
+        val slot = slotFor(p)
+        slot.used = ++useCounter
+        val bv = slot.view
+        val popup = slot.popup
         if (bv.bmp !== bm) { bv.bmp = bm; bv.invalidate() }
-        val popup = previewPopup ?: PopupWindow(bv, pw, ph, false).also {
-            it.isTouchable = false
-            it.isClippingEnabled = false
-            it.inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-            previewPopup = it
-        }
         try {
-            if (popup.isShowing) { settle(bv); popup.update(px, py, pw, ph) }
-            else { popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py); popIn(bv, pw, ph) }
+            if (popup.isShowing && slot.owner === p) {
+                popup.update(px, py, pw, ph)            // mesmo dedo deslizou para a tecla vizinha
+            } else {
+                slot.gen++
+                bv.animate().cancel()
+                if (popup.isShowing) popup.update(px, py, pw, ph)
+                else { popup.width = pw; popup.height = ph; popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py) }
+                bv.alpha = 0.35f
+                bv.animate().alpha(1f).setDuration(40).start()
+            }
         } catch (_: Exception) { }
-        previewOwner = p
+        slot.owner = p
     }
 
-    private fun dismissPreview(animated: Boolean = false) {
-        val pop = previewPopup
-        val v = previewView
-        if (animated && pop != null && v != null && pop.isShowing) popOut(pop, v)
-        else { v?.animate()?.cancel(); try { pop?.dismiss() } catch (_: Exception) { } }
-        previewOwner = null
+    /**
+     * Um balão por dedo: com dois polegares digitando rápido cada tecla ganha o seu próprio,
+     * em vez de um único balão pulando de um lado para o outro do teclado.
+     */
+    private fun slotFor(p: Ptr): BSlot {
+        bslots.firstOrNull { it.owner === p }?.let { return it }
+        bslots.firstOrNull { it.owner == null && !it.popup.isShowing }?.let { return it }
+        if (bslots.size < 4) {
+            val v = BalloonView(context)
+            val pop = PopupWindow(v, 1, 1, false).apply {
+                isTouchable = false
+                isClippingEnabled = false
+                inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+                animationStyle = 0                   // sem animação de janela do sistema (ela é que "arrastava" o balão)
+            }
+            return BSlot(v, pop).also { bslots += it }
+        }
+        val free = bslots.filter { it.owner == null }
+        return (if (free.isNotEmpty()) free else bslots).minByOrNull { it.used }!!
     }
 
-    // animações curtas: entrada quase instantânea e saída em fade; "fadeGen" impede que
-    // um fade antigo feche o balão de uma tecla digitada logo depois (digitação rápida)
-    private fun popIn(v: View, pw: Int, ph: Int) {
-        fadeGen++
+    private fun dismissPreviewFor(p: Ptr, animated: Boolean) {
+        val s = bslots.firstOrNull { it.owner === p } ?: return
+        s.owner = null
+        val g = ++s.gen
+        val v = s.view
         v.animate().cancel()
-        v.alpha = 0.3f
-        v.animate().alpha(1f).setDuration(45).start()
+        if (animated && s.popup.isShowing) {
+            v.animate().alpha(0f).setDuration(60).withEndAction {
+                if (g == s.gen && s.owner == null) try { s.popup.dismiss() } catch (_: Exception) { }
+            }.start()
+        } else try { s.popup.dismiss() } catch (_: Exception) { }
     }
 
-    private fun settle(v: View) { fadeGen++; v.animate().cancel(); v.alpha = 1f }
-
-    private fun popOut(pop: PopupWindow, v: View) {
-        val g = ++fadeGen
-        v.animate().cancel()
-        v.animate().alpha(0f).setDuration(70).withEndAction {
-            if (g == fadeGen && previewOwner == null) try { pop.dismiss() } catch (_: Exception) { }
-        }.start()
+    private fun dismissPreview() {
+        for (s in bslots) {
+            s.owner = null; s.gen++; s.view.animate().cancel()
+            try { s.popup.dismiss() } catch (_: Exception) { }
+        }
     }
 
     // ------------------------------------------------------------------ variações (acentos)
@@ -519,7 +601,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         p.alt = logical
         p.altIdx = 0
         p.longFired = true
-        dismissPreview()
+        dismissPreviewFor(p, false)
 
         val n = logical.size
         val cellW = (kr.r - kr.l).coerceIn(ctxDp(38f), ctxDp(46f))

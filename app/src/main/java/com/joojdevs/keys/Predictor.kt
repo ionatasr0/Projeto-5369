@@ -271,6 +271,21 @@ class Predictor(private val ctx: Context) {
 
     // ------------------------------------------------------------------ próxima palavra
 
+    /** Deslizar para digitar: decodifica o traço fora da thread principal. */
+    fun decodeGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>, prev: String?, done: (List<String>) -> Unit) {
+        io.execute {
+            val d = dict
+            val r = if (d == null) emptyList() else try {
+                val extra = HashMap<String, Int>()
+                userWords.forEach { (w, c) -> if (c >= 2 && w.all { it.isLetter() }) extra[w] = 3000 }
+                val nb = HashMap<String, Int>()
+                prev?.let { pw -> bigrams[pw.lowercase()]?.forEach { (w, c) -> nb[stripAccents(w)] = c } }
+                GestureDecoder.decode(xs, ys, centers, d.words, d.plain, d.bestByPlain, extra, nb, 4)
+            } catch (_: Exception) { emptyList() }
+            mainHandler.post { done(r) }
+        }
+    }
+
     fun nextWords(prev: String?, max: Int): List<String> {
         if (prev.isNullOrEmpty()) return emptyList()
         val m = bigrams[prev.lowercase()] ?: return emptyList()

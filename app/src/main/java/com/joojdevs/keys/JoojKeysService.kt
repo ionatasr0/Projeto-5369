@@ -56,6 +56,12 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private var justAutoSpaced = false
     private var lastSpaceTime = 0L
     private var shownSlots: List<Slot?> = emptyList()
+    private var gestureField = true
+    /** Última palavra feita deslizando (e as alternativas), enquanto ainda dá pra trocar/apagar inteira. */
+    private var gestureWord: String? = null
+    private var gestureAlts: List<String> = emptyList()
+    /** Depois de deslizar, a próxima letra tocada ganha um espaço antes (como no Gboard/Samsung). */
+    private var phantomSpace = false
 
     // ------------------------------------------------------------------ ciclo de vida
 
@@ -111,6 +117,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         k.haptic = prefs.haptic
         k.showPreview = prefs.keyPreview
         k.spaceSwipe = prefs.spaceSwipe
+        k.gestureTyping = prefs.gestureTyping && gestureField
         k.rowHeightPx = dp(if (landscape) 34f else 52f) * (prefs.heightPct.coerceIn(80, 130) / 100f)
     }
 
@@ -149,6 +156,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         suggestOn = prefs.suggestions && plainText && !noSuggestFlag
         learnOn = prefs.learn && plainText && !noSuggestFlag && !incognito
         smartPunct = plainText && !noSuggestFlag
+        gestureField = plainText
+        gestureWord = null; phantomSpace = false
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -245,7 +254,13 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val c = text[0]
         val plain = text.length == 1 && (c.isLetterOrDigit() || c == '\'' || c == '’')
         ic.beginBatchEdit()
+        if (phantomSpace && c.isLetterOrDigit()) {
+            val b = ic.getTextBeforeCursor(1, 0)?.toString() ?: ""
+            if (b.isNotEmpty() && !b[0].isWhitespace()) ic.commitText(" ", 1)
+        }
+        phantomSpace = false
         if (plain) {
+            gestureWord = null
             ic.commitText(text, 1)
             lastCorrection = null
             justAutoSpaced = false
@@ -283,6 +298,42 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val code = if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
         repeat(kotlin.math.abs(delta)) { sendDownUpKeyEvents(code) }
         lastCorrection = null
+        phantomSpace = false; gestureWord = null
+    }
+
+    override fun onGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>) {
+        val ic = currentInputConnection ?: return
+        val capMode = shift
+        val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
+        val (cur, cs) = trailingToken(before)
+        val prev = if (cur.isEmpty()) prevWordOf(before, before.length) else cur
+        predictor.decodeGesture(xs, ys, centers, prev) { res -> commitGesture(res, capMode) }
+    }
+
+    private fun commitGesture(res: List<String>, capMode: Int) {
+        if (res.isEmpty()) return
+        val ic = currentInputConnection ?: return
+        fun cased(w: String) = when (capMode) { 2 -> w.uppercase(); 1 -> w.replaceFirstChar { it.uppercase() }; else -> w }
+        val word = cased(res[0])
+        ic.beginBatchEdit()
+        var before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
+        if (trailingToken(before).first.isNotEmpty()) {
+            finishWord(ic, " ", true)          // estava no meio de uma palavra tocada: fecha ela
+            before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
+        } else if (before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'¿¡@#/") {
+            ic.commitText(" ", 1)
+            before += " "
+        }
+        ic.commitText(word, 1)
+        ic.endBatchEdit()
+        if (learnOn) predictor.learn(word, prevWordOf(before, before.length))
+        gestureWord = word
+        gestureAlts = res.map { cased(it) }
+        phantomSpace = true
+        lastCorrection = null
+        justAutoSpaced = false
+        if (shift == 1) { shift = 0; kb?.shiftState = 0 }
+        refreshSuggestions()
     }
 
     override fun onGlobeLong() {
@@ -299,6 +350,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private fun spaceKey() {
         val ic = currentInputConnection ?: return
+        phantomSpace = false
         val now = SystemClock.uptimeMillis()
         ic.beginBatchEdit()
         val before = ic.getTextBeforeCursor(3, 0)?.toString() ?: ""
@@ -320,6 +372,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private fun enterKey() {
         val ic = currentInputConnection ?: return
+        phantomSpace = false; gestureWord = null
         val ei = currentInputEditorInfo
         ic.beginBatchEdit()
         finishWord(ic, "\n", false)
@@ -340,7 +393,16 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val ic = currentInputConnection ?: return
         ic.beginBatchEdit()
         var handled = false
-        val lc = lastCorrection
+        val gw = gestureWord
+        if (gw != null) {
+            val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
+            if (trailingToken(before).first == gw) {
+                ic.deleteSurroundingText(gw.length, 0)   // apaga a palavra deslizada inteira
+                handled = true
+            }
+            gestureWord = null; phantomSpace = false
+        }
+        val lc = if (handled) null else lastCorrection
         if (lc != null) {
             val tail = lc.corrected + lc.sep
             val before = ic.getTextBeforeCursor(tail.length, 0)?.toString()
@@ -419,7 +481,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private fun finishWord(ic: InputConnection, sep: String, commitSep: Boolean) {
         val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
         val (word, start) = trailingToken(before)
-        val fix = if (word.isNotEmpty()) autoCorrectFor(word, before) else null
+        val fix = if (word.isNotEmpty() && word != gestureWord) autoCorrectFor(word, before) else null
+        gestureWord = null
         if (fix != null && fix != word) {
             ic.deleteSurroundingText(word.length, 0)
             ic.commitText(if (commitSep) fix + sep else fix, 1)
@@ -445,7 +508,13 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
         val (word, start) = trailingToken(before)
         val out = arrayOfNulls<Slot>(3)   // esquerda, centro (destaque), direita
-        if (word.isNotEmpty()) {
+        val gw = gestureWord
+        if (gw != null && word == gw) {
+            val others = gestureAlts.filter { it != gw }
+            out[0] = others.getOrNull(0)?.let { Slot(it) }
+            out[1] = Slot(gw, bold = true)
+            out[2] = others.getOrNull(1)?.let { Slot(it) }
+        } else if (word.isNotEmpty()) {
             if (word.none { it.isDigit() }) {
                 val valid = predictor.isValid(word)
                 val comps = predictor.complete(word, 3).map { matchCase(it, word) }
@@ -487,6 +556,18 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
         val (word, start) = trailingToken(before)
+        val gw = gestureWord
+        if (gw != null && word == gw) {
+            // troca a palavra deslizada por outra opção, sem espaço extra
+            ic.beginBatchEdit()
+            ic.deleteSurroundingText(word.length, 0)
+            ic.commitText(s.text, 1)
+            ic.endBatchEdit()
+            gestureWord = s.text
+            phantomSpace = true
+            refreshSuggestions()
+            return
+        }
         ic.beginBatchEdit()
         if (word.isNotEmpty()) ic.deleteSurroundingText(word.length, 0)
         if (s.literal && learnOn) predictor.accept(word)
