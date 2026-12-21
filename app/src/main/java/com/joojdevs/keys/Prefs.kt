@@ -47,6 +47,7 @@ class Prefs(ctx: Context) {
     var heightPct by IntPref(sp, "heightPct", 100)
 
     /** "pt" ou "en" */
+    var recentEmoji by StrPref(sp, "recentEmoji", "")
     var language by StrPref(sp, "language", "pt")
     var translateFrom by StrPref(sp, "translateFrom", "pt")
     var translateTo by StrPref(sp, "translateTo", "en")

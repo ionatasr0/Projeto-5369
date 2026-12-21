@@ -50,6 +50,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private var learnOn = true
     private var smartPunct = true
     private var numericField = false
+    private var landscape = false
 
     private var lastCorrection: Correction? = null
     private var justAutoSpaced = false
@@ -100,12 +101,17 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private fun applyPrefsToView() {
         val k = kb ?: return
-        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val inset = if (landscape) resources.displayMetrics.widthPixels * 0.11f else 0f
+        k.compact = landscape
+        k.sideInset = inset
+        top?.landscape = landscape
+        top?.sideInset = inset
         k.theme = uiTheme
         k.haptic = prefs.haptic
         k.showPreview = prefs.keyPreview
         k.spaceSwipe = prefs.spaceSwipe
-        k.rowHeightPx = dp(if (landscape) 40f else 52f) * (prefs.heightPct.coerceIn(80, 130) / 100f)
+        k.rowHeightPx = dp(if (landscape) 34f else 52f) * (prefs.heightPct.coerceIn(80, 130) / 100f)
     }
 
     private fun dp(v: Float) = v * resources.displayMetrics.density
@@ -113,6 +119,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyPrefsToView()
+        applyLayout()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -199,7 +206,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private fun applyLayout() {
         val k = kb ?: return
-        k.setLayout(Layouts.build(layer, prefs.numberRow, lang))
+        k.setLayout(Layouts.build(layer, prefs.numberRow || landscape, lang))
         k.shiftState = if (layer == Layer.LETTERS) shift else 0
         k.spaceLabel = if (lang == "pt") "Português" else "English"
     }
@@ -440,7 +447,12 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
             if (word.none { it.isDigit() }) {
                 val valid = predictor.isValid(word)
                 val comps = predictor.complete(word, 3).map { matchCase(it, word) }
-                val corr = if (valid) null else predictor.correction(word, strict = word[0].isUpperCase())?.let { matchCase(it, word) }
+                val strict = word[0].isUpperCase()
+                var corr: String? = null
+                if (!valid) {
+                    if (predictor.hasCached(word, strict)) corr = predictor.cachedCorrection(word, strict)?.let { matchCase(it, word) }
+                    else if (word.length >= 3) predictor.correctionAsync(word, strict) { if (trailingTokenNow() == word) refreshSuggestions() }
+                }
                 when {
                     valid -> { out[0] = comps.getOrNull(0)?.let { Slot(it) }; out[1] = Slot(word, bold = true); out[2] = comps.getOrNull(1)?.let { Slot(it) } }
                     corr != null -> {
@@ -461,6 +473,11 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         }
         shownSlots = out.toList()
         t.setSlots(shownSlots)
+    }
+
+    private fun trailingTokenNow(): String {
+        val before = currentInputConnection?.getTextBeforeCursor(48, 0)?.toString() ?: return ""
+        return trailingToken(before).first
     }
 
     override fun onSlot(index: Int) {
@@ -504,6 +521,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val k = kb ?: return
         val p = panels.getOrPut(id) {
             when (id) {
+                TopBar.TOOL_EMOJI -> EmojiPanel(this, uiTheme, this, prefs)
                 TopBar.TOOL_CLIPBOARD -> ClipboardPanel(this, uiTheme, this, clipStore) { prefs.clipboardHistory }
                 TopBar.TOOL_TRANSLATE -> TranslatePanel(this, uiTheme, this, prefs)
                 else -> EditPanel(this, uiTheme, this)
@@ -512,7 +530,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         panel?.let { it.onHide(); frame.removeView(it) }
         k.dismissPopups()
         k.visibility = View.INVISIBLE
-        frame.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, k.contentHeight()))
+        frame.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(k.contentHeight(), dp(200f).toInt())))
         panel = p
         panelKind = id
         top?.activeTool = id

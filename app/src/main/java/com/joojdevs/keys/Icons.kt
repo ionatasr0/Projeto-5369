@@ -27,6 +27,7 @@ object Icons {
     const val PIN = 18
     const val PIN_ON = 19
     const val TRASH = 20
+    const val EMOJI = 21
 
     private val path = Path()
     private val rect = RectF()
@@ -149,6 +150,13 @@ object Icons {
                 c.drawCircle(0f, -0.14f, 0.24f, p)
                 p.style = Paint.Style.STROKE
                 c.drawLine(0f, 0.1f, 0f, 0.48f, p)
+            }
+            EMOJI -> {
+                p.style = Paint.Style.STROKE
+                c.drawCircle(0f, 0f, 0.44f, p)
+                rect.set(-0.24f, -0.18f, 0.24f, 0.26f); c.drawArc(rect, 25f, 130f, false, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(-0.15f, -0.12f, 0.045f, p); c.drawCircle(0.15f, -0.12f, 0.045f, p)
             }
             TRASH -> {
                 p.style = Paint.Style.STROKE

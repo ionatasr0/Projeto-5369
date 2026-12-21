@@ -3,12 +3,12 @@
 Teclado Android simples, feito em Kotlin (sem Compose no teclado, para ficar leve em aparelhos de 4 GB).
 
 ## O que tem
-- Visual de teclas arredondadas inspirado no teclado da Samsung (claro/escuro automático, altura ajustável)
+- Visual inspirado no teclado da Samsung (preto AMOLED no escuro, ícones em círculos, paisagem centralizada com linha de números; claro/escuro automático, altura ajustável)
 - **Balão ao tocar na letra** estilo iPhone e **variações ao segurar** (á à ã â…, ç, etc.): deslize e solte para escolher
 - **Corretor offline** pt-BR e inglês: autocorreção no espaço, desfaz ao apagar logo em seguida, restaura acentos ("voce" → "você"), aprende as palavras que você digita (só no aparelho), sugestões e próxima palavra
 - Maiúscula automática, dois espaços viram ponto, deslizar na barra de espaço move o cursor, linha de números opcional
 - **Ferramentas** (botão de quatro quadradinhos à esquerda da barra de sugestões):
-  - Área de transferência com histórico e itens fixados
+  - Emojis (com recentes), área de transferência com histórico e itens fixados
   - Tradução offline (ML Kit) do texto do campo ou do trecho selecionado
   - Modo de edição de texto (setas, selecionar, palavra a palavra, início/fim, copiar/colar, desfazer/refazer)
   - Atalho para os ajustes

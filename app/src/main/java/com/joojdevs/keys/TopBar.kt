@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
@@ -17,7 +18,8 @@ class Slot(val text: String, val literal: Boolean = false, val bold: Boolean = f
 /**
  * Barra acima das teclas. Dois modos:
  *  - sugestões: botão de ferramentas + 3 sugestões
- *  - ferramentas: botão de voltar + área de transferência, tradução, edição de texto, ajustes
+ *  - ferramentas: emojis, tradução, área de transferência, edição de texto e ajustes (ícones em círculos, como na Samsung)
+ * Em paisagem mostra sempre as ferramentas.
  */
 class TopBar(ctx: Context) : View(ctx) {
 
@@ -28,24 +30,33 @@ class TopBar(ctx: Context) : View(ctx) {
     }
 
     companion object {
-        const val TOOL_CLIPBOARD = 0
+        const val TOOL_EMOJI = 0
         const val TOOL_TRANSLATE = 1
-        const val TOOL_EDIT = 2
-        const val TOOL_SETTINGS = 3
+        const val TOOL_CLIPBOARD = 2
+        const val TOOL_EDIT = 3
+        const val TOOL_SETTINGS = 4
     }
 
     var listener: Listener? = null
     var theme = KbTheme(false)
         set(v) { field = v; invalidate() }
 
-    /** false = sugestões, true = ferramentas */
+    /** false = sugestões, true = ferramentas (em paisagem é sempre ferramentas) */
     var toolsMode = false
         set(v) { field = v; pressed = -2; invalidate() }
+
+    var landscape = false
+        set(v) { field = v; requestLayout(); invalidate() }
+
+    /** Margem lateral (alinha com o teclado centralizado da paisagem) */
+    var sideInset = 0f
+        set(v) { field = v; invalidate() }
 
     /** Ferramenta com painel aberto (-1 = nenhuma) */
     var activeTool = -1
         set(v) { field = v; invalidate() }
 
+    private val tools get() = landscape || toolsMode
     private var slots: List<Slot?> = listOf(null, null, null)
     private var pressed = -2         // -1 = botão da esquerda, 0.. = slot/ferramenta
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -59,51 +70,64 @@ class TopBar(ctx: Context) : View(ctx) {
     }
 
     override fun onMeasure(w: Int, h: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(w), context.dpi(44f))
+        setMeasuredDimension(MeasureSpec.getSize(w), context.dpi(if (landscape) 40f else 46f))
     }
 
-    private fun cellCount() = if (toolsMode) 4 else 3
+    private fun cellCount() = if (tools) 5 else 3
+    private fun x0() = sideInset + (if (landscape) 0f else btnW)
+    private fun x1() = width - sideInset
 
     private fun hit(x: Float): Int {
-        if (x < btnW) return -1
-        val cw = (width - btnW) / cellCount()
-        return ((x - btnW) / cw).toInt().coerceIn(0, cellCount() - 1)
+        if (!landscape && x < sideInset + btnW) return -1
+        val cw = (x1() - x0()) / cellCount()
+        return ((x - x0()) / cw).toInt().coerceIn(0, cellCount() - 1)
     }
 
     override fun onDraw(c: Canvas) {
         c.drawColor(theme.bg)
         val cy = height / 2f
-        // botão da esquerda
-        if (pressed == -1) { p.color = theme.fnPressed; r.set(context.dp(6f), context.dp(5f), btnW - context.dp(4f), height - context.dp(5f)); c.drawRoundRect(r, context.dp(10f), context.dp(10f), p) }
-        p.color = theme.hint
-        Icons.draw(c, if (toolsMode) Icons.BACK else Icons.TOOLS, btnW / 2 - context.dp(1f), cy, context.dp(20f), p)
+        if (!landscape) {
+            val bx = sideInset + btnW / 2 - context.dp(1f)
+            p.style = Paint.Style.FILL
+            p.color = if (pressed == -1) theme.fnPressed else theme.fn
+            r.set(bx - context.dp(16f), cy - context.dp(14f), bx + context.dp(16f), cy + context.dp(14f))
+            c.drawRoundRect(r, context.dp(8f), context.dp(8f), p)
+            p.color = theme.hint
+            Icons.draw(c, if (toolsMode) Icons.BACK else Icons.TOOLS, bx, cy, context.dp(16f), p)
+        }
 
-        val cw = (width - btnW) / cellCount()
+        val cw = (x1() - x0()) / cellCount()
         for (i in 0 until cellCount()) {
-            val l = btnW + i * cw
+            val l = x0() + i * cw
             val cx = l + cw / 2
-            if (pressed == i) {
-                p.color = theme.fnPressed
-                r.set(l + context.dp(3f), context.dp(5f), l + cw - context.dp(3f), height - context.dp(5f))
-                c.drawRoundRect(r, context.dp(10f), context.dp(10f), p)
-            }
-            if (toolsMode) {
-                p.color = if (i == activeTool) theme.accent else theme.text
-                val kind = when (i) { TOOL_CLIPBOARD -> Icons.CLIPBOARD; TOOL_TRANSLATE -> Icons.TRANSLATE; TOOL_EDIT -> Icons.EDIT; else -> Icons.SETTINGS }
-                Icons.draw(c, kind, cx, cy, context.dp(22f), p)
+            if (tools) {
+                val active = i == activeTool
+                p.style = Paint.Style.FILL
+                p.color = if (pressed == i) theme.fnPressed else if (active) (theme.accent and 0x00FFFFFF) or 0x33000000 else theme.fn
+                c.drawCircle(cx, cy, context.dp(if (landscape) 15f else 18f), p)
+                p.color = if (active) theme.accent else theme.text
+                val kind = when (i) {
+                    TOOL_EMOJI -> Icons.EMOJI; TOOL_TRANSLATE -> Icons.TRANSLATE; TOOL_CLIPBOARD -> Icons.CLIPBOARD
+                    TOOL_EDIT -> Icons.EDIT; else -> Icons.SETTINGS
+                }
+                Icons.draw(c, kind, cx, cy, context.dp(if (landscape) 17f else 20f), p)
             } else {
+                if (pressed == i) {
+                    p.style = Paint.Style.FILL
+                    p.color = theme.fnPressed
+                    r.set(l + context.dp(3f), context.dp(5f), l + cw - context.dp(3f), height - context.dp(5f))
+                    c.drawRoundRect(r, context.dp(10f), context.dp(10f), p)
+                }
                 val s = slots[i]
                 if (s != null) {
-                    p.color = theme.text
-                    p.textSize = context.sp(17f)
-                    p.typeface = if (s.bold || i == 1) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    val shown = TextUtils.ellipsize(s.label, android.text.TextPaint(p), cw - context.dp(14f), TextUtils.TruncateAt.END).toString()
+                    p.style = Paint.Style.FILL
+                    p.color = if (i == 1 && !s.literal) theme.accent else theme.text
+                    p.textSize = context.sp(18f)
+                    p.typeface = if (s.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    val shown = TextUtils.ellipsize(s.label, TextPaint(p), cw - context.dp(14f), TextUtils.TruncateAt.END).toString()
                     val fm = p.fontMetrics
                     c.drawText(shown, cx, cy - (fm.ascent + fm.descent) / 2, p)
-                }
-                if (i > 0) {
-                    p.color = theme.divider
-                    c.drawRect(l, context.dp(10f), l + 1f, height - context.dp(10f), p)
+                    p.typeface = Typeface.DEFAULT
                 }
             }
         }
@@ -120,7 +144,7 @@ class TopBar(ctx: Context) : View(ctx) {
                 invalidate()
                 if (was == h) {
                     if (h == -1) listener?.onToggle()
-                    else if (toolsMode) listener?.onTool(h)
+                    else if (tools) listener?.onTool(h)
                     else if (slots[h] != null) listener?.onSlot(h)
                 }
             }

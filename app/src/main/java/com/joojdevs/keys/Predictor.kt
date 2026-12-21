@@ -1,6 +1,8 @@
 package com.joojdevs.keys
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
@@ -48,9 +50,26 @@ class Predictor(private val ctx: Context) {
         }
     }
 
-    companion object { private const val COMMON_RANK = 25000 }
+    companion object {
+        private const val COMMON_RANK = 25000
+        /** Gírias e abreviações de chat, nomes do próprio usuário: nunca corrigir. */
+        private val BUILTIN_OK = setOf(
+            "agr", "qnd", "oq", "dps", "aq", "aki", "vdd", "ent", "vc", "vcs", "tb", "tbm", "pq", "blz", "mt", "mto", "td", "tdo", "hj", "msm", "cmg", "ctg", "pra", "pro", "né", "ne",
+            "kk", "rs", "tmj", "fds", "pfv", "vlw", "flw", "obg", "sdds", "ngm", "mds", "sla", "eh", "ta", "tá", "to", "tô", "aff", "ok",
+            "lol", "omg", "idk", "btw", "thx", "pls", "ty", "np", "imo", "brb", "gonna", "wanna", "gotta", "yeah", "yep", "nope",
+            "ford", "jonatas", "jooj", "joojdevs", "joojkeys", "onda", "lume", "kotlin", "github", "whatsapp", "youtube", "spotify",
+        )
+        private fun isStretched(w: String): Boolean {
+            var run = 1
+            for (i in 1 until w.length) { if (w[i] == w[i - 1]) { run++; if (run >= 3) return true } else run = 1 }
+            return false
+        }
+    }
 
     @Volatile private var dict: Dict? = null
+    @Volatile private var cacheKey = ""
+    @Volatile private var cacheVal: List<String> = emptyList()
+    private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var loadedLang: String = ""
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "joojkeys-predictor").apply { isDaemon = true } }
 
@@ -84,7 +103,8 @@ class Predictor(private val ctx: Context) {
     fun isValid(word: String): Boolean {
         val w = word.lowercase()
         if (w.length <= 1) return true
-        if ((userWords[w] ?: 0) >= 2) return true
+        if ((userWords[w] ?: 0) >= 2 || w in BUILTIN_OK) return true
+        if (isStretched(w) || (w.length <= 4 && w.none { it in "aeiouáéíóúâêôãõ" })) return true   // "kkkk", "nossaaaa", "pq", "tmj"
         val d = dict ?: return true   // enquanto carrega, não "corrige" nada
         // Palavras muito raras da lista costumam ser erros de digitação comuns ("teh", "definately")
         if ((d.rank[w] ?: Int.MAX_VALUE) >= COMMON_RANK) return false
@@ -139,68 +159,114 @@ class Predictor(private val ctx: Context) {
     fun correction(word: String, strict: Boolean = false): String? = corrections(word, 1, strict).firstOrNull()
 
     /**
-     * [strict] = palavra começa com maiúscula (pode ser nome próprio): só restaura acento
-     * ou troca por uma palavra muito comum a uma letra de distância.
+     * Melhores correções para [word]. A distância considera o teclado: trocar por uma tecla vizinha
+     * custa menos, e trocar duas letras de lugar também. Palavras mais frequentes ganham desempate.
+     * [strict] = começa com maiúscula (pode ser nome próprio): só restaura acento ou troca por algo muito comum e parecido.
      */
     fun corrections(word: String, max: Int, strict: Boolean = false): List<String> {
+        val key = "${word.lowercase()}|$strict|$max"
+        if (key == cacheKey) return cacheVal
+        val r = computeCorrections(word, max, strict)
+        cacheVal = r; cacheKey = key
+        return r
+    }
+
+    /** Resultado já calculado para essa palavra, ou null se ainda não foi. */
+    fun cachedCorrection(word: String, strict: Boolean): String? =
+        if ("${word.lowercase()}|$strict|1" == cacheKey) cacheVal.firstOrNull() else null
+
+    fun hasCached(word: String, strict: Boolean) = "${word.lowercase()}|$strict|1" == cacheKey
+
+    /** Calcula fora da thread principal (digitação nunca trava) e avisa no fim. */
+    fun correctionAsync(word: String, strict: Boolean, done: () -> Unit) {
+        io.execute {
+            val r = computeCorrections(word, 1, strict)
+            cacheVal = r; cacheKey = "${word.lowercase()}|$strict|1"
+            mainHandler.post(done)
+        }
+    }
+
+    private fun computeCorrections(word: String, max: Int, strict: Boolean): List<String> {
         val d = dict ?: return emptyList()
         val lower = word.lowercase()
         if (lower.length < 2 || isValid(lower)) return emptyList()
         val s = stripAccents(lower)
         val result = ArrayList<String>(max)
 
-        // 1) só faltou o acento ("voce" → "você")
+        // 1) só faltou o acento ("voce" -> "você")
         val exact = d.bestByPlain[s]
         if (exact != null && d.words[exact] != lower) result.add(d.words[exact])
 
-        // 2) erro de digitação: Damerau-Levenshtein limitado
-        val isRare = d.rank.containsKey(lower)            // existe, mas é rara: só troca por algo bem comum e muito parecido
-        val maxDist = if (strict || isRare || s.length <= 4) 1 else 2
+        // 2) erro de digitação
+        val isRare = d.rank.containsKey(lower)
+        val maxCost = when {
+            strict || isRare || s.length <= 3 -> 1.0f
+            s.length <= 5 -> 1.7f
+            else -> 2.2f
+        }
         val rankLimit = if (strict) 5000 else if (isRare) 8000 else COMMON_RANK
-        data class Cand(val idx: Int, val score: Int)
+        val span = maxCost.toInt()
+        class Cand(val word: String, val score: Float)
         val cands = ArrayList<Cand>()
-        for (len in maxOf(1, s.length - maxDist)..minOf(d.byLen.size - 1, s.length + maxDist)) {
+        fun consider(w: String, p: String, idx: Int) {
+            val cost = weightedDistance(s, p, maxCost)
+            if (cost <= 0f) return
+            var score = cost + 0.3f * kotlin.math.log10((idx + 10).toFloat())
+            if (p[0] != s[0] && !isAdjacent(p[0], s[0])) score += 0.5f
+            cands.add(Cand(w, score))
+        }
+        for (len in maxOf(1, s.length - span)..minOf(d.byLen.size - 1, s.length + span)) {
             for (idx in d.byLen[len]) {
                 if (idx >= rankLimit) continue
-                val dist = boundedDistance(s, d.plain[idx], maxDist)
-                if (dist < 0) continue
-                if (dist == 0) continue
-                val firstPenalty = if (d.plain[idx][0] != s[0]) 3 else 0
-                cands.add(Cand(idx, dist * 10 + firstPenalty))
+                consider(d.words[idx], d.plain[idx], idx)
             }
         }
-        cands.sortWith(compareBy<Cand>({ it.score }, { it.idx }))
+        if (!strict) for ((w, n) in userWords) if (n >= 2 && kotlin.math.abs(w.length - s.length) <= span) consider(w, stripAccents(w), 20)
+        cands.sortBy { it.score }
         for (c in cands) {
-            val w = d.words[c.idx]
-            if (w !in result) result.add(w)
+            if (c.word !in result) result.add(c.word)
             if (result.size >= max) break
         }
         return result.take(max)
     }
 
-    /** Distância (com troca de letras vizinhas) ou -1 se passar de [max]. */
-    private fun boundedDistance(a: String, b: String, max: Int): Int {
+    // vizinhança das teclas no QWERTY
+    private val keyPos: Map<Char, Pair<Float, Float>> = HashMap<Char, Pair<Float, Float>>().also { m ->
+        listOf("qwertyuiop" to 0f, "asdfghjkl" to 0.25f, "zxcvbnm" to 0.75f).forEachIndexed { row, (letters, off) ->
+            letters.forEachIndexed { i, ch -> m[ch] = (i + off) to row.toFloat() }
+        }
+    }
+
+    private fun isAdjacent(a: Char, b: Char): Boolean {
+        val pa = keyPos[a] ?: return false
+        val pb = keyPos[b] ?: return false
+        return a != b && kotlin.math.abs(pa.first - pb.first) <= 1.1f && kotlin.math.abs(pa.second - pb.second) <= 1f
+    }
+
+    /** Distância de edição com pesos (-1 se passar de [maxCost]): apagar/inserir = 1, tecla vizinha = 0,6, trocar ordem = 0,7. */
+    private fun weightedDistance(a: String, b: String, maxCost: Float): Float {
         val la = a.length; val lb = b.length
-        if (kotlin.math.abs(la - lb) > max) return -1
-        var prev2 = IntArray(lb + 1)
-        var prev = IntArray(lb + 1) { it }
-        var cur = IntArray(lb + 1)
-        var prevRowMin = 0
+        if (kotlin.math.abs(la - lb) > maxCost) return -1f
+        var prev2 = FloatArray(lb + 1)
+        var prev = FloatArray(lb + 1) { it.toFloat() }
+        var cur = FloatArray(lb + 1)
+        var prevRowMin = 0f
         for (i in 1..la) {
-            cur[0] = i
+            cur[0] = i.toFloat()
             var rowMin = cur[0]
             for (j in 1..lb) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                var v = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
-                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) v = minOf(v, prev2[j - 2] + 1)
+                val sub = if (a[i - 1] == b[j - 1]) 0f else if (isAdjacent(a[i - 1], b[j - 1])) 0.6f else 1f
+                var v = minOf(prev[j] + 1f, cur[j - 1] + 1f, prev[j - 1] + sub)
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) v = minOf(v, prev2[j - 2] + 0.7f)
                 cur[j] = v
                 if (v < rowMin) rowMin = v
             }
-            if (minOf(rowMin, prevRowMin) > max) return -1
+            if (minOf(rowMin, prevRowMin) > maxCost) return -1f
             prevRowMin = rowMin
             val t = prev2; prev2 = prev; prev = cur; cur = t
         }
-        return if (prev[lb] <= max) prev[lb] else -1
+        val r = prev[lb]
+        return if (r <= maxCost) r else -1f
     }
 
     // ------------------------------------------------------------------ próxima palavra

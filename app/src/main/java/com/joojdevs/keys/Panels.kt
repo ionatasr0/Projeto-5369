@@ -381,3 +381,80 @@ class EditPanel(ctx: Context, theme: KbTheme, host: PanelHost) : Panel(ctx, them
 
     override fun onShow() { selecting = false; selectChip.applyChipStyle(theme, false) }
 }
+
+// ====================================================================== Emojis
+
+object EmojiData {
+    private fun l(s: String) = s.split(" ").filter { it.isNotEmpty() }
+
+    val categories: List<Pair<String, List<String>>> = listOf(
+        "🕘" to emptyList(),   // recentes (preenchido na hora)
+        "😀" to l("😀 😃 😄 😁 😆 😅 😂 🤣 🥲 ☺️ 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 ☹️ 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🤭 🤫 🤥 😶 😐 😑 😬 🙄 😯 😦 😧 😮 😲 🥱 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👹 👺 🤡 💩 👻 💀 ☠️ 👽 👾 🤖 🎃"),
+        "👍" to l("👋 🤚 🖐️ ✋ 🖖 👌 🤌 🤏 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 🖕 👇 ☝️ 👍 👎 ✊ 👊 🤛 🤜 👏 🙌 👐 🤲 🤝 🙏 ✍️ 💅 🤳 💪 🦾 🦵 🦶 👂 👃 🧠 👀 👁️ 👅 👄 💋 👶 🧒 👦 👧 🧑 👱 👨 👩 🧓 👴 👵 🙍 🙎 🙅 🙆 💁 🙋 🙇 🤦 🤷 👮 💂 👷 🤴 👸 🦸 🦹 🧙 🧚 🧛 🧟 🧞 🧜 🧝 🏃 🚶 💃 🕺 👯 🧘"),
+        "❤️" to l("❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 ☮️ ✝️ ☪️ ☯️ 🔥 ✨ ⭐ 🌟 💫 💥 💢 💦 💨 💤 🎉 🎊 💯 ✅ ❌ ❓ ❗ ‼️ ⚠️ 🚫 ♻️ ➕ ➖ ✖️ ➗ ➡️ ⬅️ ⬆️ ⬇️ ↩️ 🔁 🔔 🔕 🎵 🎶 ✔️ ☑️ 🔴 🟠 🟡 🟢 🔵 🟣 ⚫ ⚪ 🟤 🔺 🔻 💲 ™️ ©️ ®️"),
+        "🐶" to l("🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🐛 🦋 🐌 🐞 🐜 🐢 🐍 🦎 🐙 🦑 🦐 🦀 🐠 🐟 🐬 🐳 🐋 🦈 🐊 🐅 🐆 🦓 🦍 🐘 🦛 🦏 🐪 🦒 🐄 🐎 🐖 🐑 🐐 🦌 🐕 🐩 🐈 🐓 🦃 🐇 🌵 🎄 🌲 🌳 🌴 🌱 🌿 ☘️ 🍀 🍁 🍂 🍃 🌺 🌻 🌹 🌷 🌼 🌸 💐 🍄 🌎 🌍 🌙 ☀️ ⛅ ☁️ ❄️ ☃️ 🌈 ⚡ 🌊"),
+        "🍕" to l("🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🥑 🍆 🥔 🥕 🌽 🌶️ 🥒 🥦 🧄 🧅 🍞 🥐 🥖 🧀 🥚 🍳 🥞 🥓 🥩 🍗 🍖 🌭 🍔 🍟 🍕 🥪 🌮 🌯 🥗 🍝 🍜 🍲 🍛 🍣 🍱 🥟 🍤 🍙 🍚 🍦 🍧 🍨 🍩 🍪 🎂 🍰 🧁 🍫 🍬 🍭 🍮 🍯 🍼 🥛 ☕ 🍵 🥤 🍺 🍻 🥂 🍷 🍸 🍹 🍾 🧊"),
+        "⚽" to l("⚽ 🏀 🏈 ⚾ 🎾 🏐 🏉 🎱 🏓 🏸 🥊 🥋 🎯 ⛳ 🎣 🎮 🕹️ 🎲 🧩 🎭 🎨 🎬 🎤 🎧 🎸 🎹 🥁 🎺 🎷 🏆 🥇 🥈 🥉 🏅 📱 💻 ⌨️ 🖥️ 🖨️ 🖱️ 💾 📷 📹 📺 📻 ⏰ ⌚ 🔋 🔌 💡 🔦 📚 📖 📝 ✏️ 📌 📎 ✂️ 🔒 🔓 🔑 🔨 🔧 ⚙️ 💰 💳 💎 🎁 🎈 📦 ✉️ 🚗 🚕 🚌 🚓 🚑 🚒 🚲 🛵 🏍️ ✈️ 🚀 🚁 ⛵ 🚢 🏠 🏫 🏥 🏢 🌆 🌃 ⛪"),
+    )
+}
+
+class EmojiPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val prefs: Prefs) : Panel(ctx, theme, host, "Emojis") {
+
+    private val cols = if (ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 12 else 8
+    private val grid = LinearLayout(ctx).apply { orientation = VERTICAL; setPadding(ctx.dpi(4f), 0, ctx.dpi(4f), ctx.dpi(4f)) }
+    private val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(grid) }
+    private val tabs = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+    private var current = 1
+
+    init {
+        val del = makeChip(ctx, theme, "⌫").apply { textSize = 18f; setRepeatAction { host.sendKey(KeyEvent.KEYCODE_DEL) } }
+        headerExtra.addView(del, LayoutParams(ctx.dpi(56f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
+        val col = LinearLayout(ctx).apply { orientation = VERTICAL }
+        col.addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        col.addView(tabs, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dpi(40f)))
+        body.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        for ((i, cat) in EmojiData.categories.withIndex()) {
+            val t = TextView(ctx).apply {
+                text = cat.first; textSize = 18f; gravity = Gravity.CENTER
+                setOnClickListener { select(i) }
+            }
+            tabs.addView(t, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
+    }
+
+    private fun recents() = prefs.recentEmoji.split(" ").filter { it.isNotEmpty() }
+
+    override fun onShow() { select(if (recents().isNotEmpty()) 0 else 1) }
+
+    private fun select(i: Int) {
+        current = i
+        for (k in 0 until tabs.childCount) {
+            tabs.getChildAt(k).background = if (k == i) roundBg((theme.accent and 0x00FFFFFF) or 0x33000000, context.dp(10f)) else null
+        }
+        val list = if (i == 0) recents() else EmojiData.categories[i].second
+        grid.removeAllViews()
+        val ctx = context
+        if (list.isEmpty()) {
+            grid.addView(TextView(ctx).apply {
+                text = "Os emojis que você usar aparecem aqui."; setTextColor(theme.hint); textSize = 14f; gravity = Gravity.CENTER
+                setPadding(0, ctx.dpi(40f), 0, 0)
+            })
+        }
+        for (chunk in list.chunked(cols)) {
+            val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+            for (e in chunk) row.addView(cell(e), LayoutParams(0, ctx.dpi(44f), 1f))
+            repeat(cols - chunk.size) { row.addView(View(ctx), LayoutParams(0, ctx.dpi(44f), 1f)) }
+            grid.addView(row)
+        }
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun cell(e: String) = TextView(context).apply {
+        text = e; textSize = 24f; gravity = Gravity.CENTER
+        setPressable(0x00000000, theme.keyPressed, context.dp(10f))
+        setOnClickListener {
+            host.commit(e)
+            prefs.recentEmoji = (listOf(e) + recents().filter { it != e }).take(32).joinToString(" ")
+        }
+    }
+}

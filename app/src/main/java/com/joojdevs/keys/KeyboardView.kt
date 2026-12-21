@@ -71,12 +71,23 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private val ptrs = SparseArray<Ptr>()
     private val handler = Handler(Looper.getMainLooper())
 
-    private val padTop = ctx.dp(4f)
-    private val padBottom = ctx.dp(6f)
+    private var padTop = ctx.dp(4f)
+    private var padBottom = ctx.dp(6f)
     private val padSide = ctx.dp(3f)
-    private val gapH = ctx.dp(5f)
-    private val gapV = ctx.dp(8f)
-    private val radius = ctx.dp(8f)
+    private var gapH = ctx.dp(6f)
+    private var gapV = ctx.dp(9f)
+    private var radius = ctx.dp(9f)
+
+    /** Paisagem: teclas mais baixas e teclado centralizado, como no teclado da Samsung. */
+    var compact = false
+        set(v) {
+            field = v
+            padTop = context.dp(if (v) 3f else 4f); padBottom = context.dp(if (v) 4f else 6f)
+            gapH = context.dp(if (v) 5f else 6f); gapV = context.dp(if (v) 5f else 9f); radius = context.dp(if (v) 8f else 9f)
+            requestLayout(); if (width > 0) computeRects(width); invalidate()
+        }
+    var sideInset = 0f
+        set(v) { field = v; if (width > 0) computeRects(width); invalidate() }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -114,12 +125,12 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
 
     private fun computeRects(w: Int) {
-        val avail = w - 2 * padSide
+        val avail = w - 2 * (padSide + sideInset)
         for (r in krows.indices) {
             val row = krows[r]
             val sum = row.sumOf { it.key.w.toDouble() }.toFloat()
             val unit = avail / sum
-            var x = padSide
+            var x = padSide + sideInset
             val top = padTop + r * rowHeightPx
             for (kr in row) {
                 val kw = kr.key.w * unit
@@ -181,7 +192,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
             when {
                 k.isChar -> {
                     txt.color = theme.text
-                    txt.textSize = sp(22f)
+                    txt.textSize = sp(if (compact) 19f else 24f)
                     drawCentered(c, shifted(k.label), cx, cy)
                     if (k.hint != null) {
                         txt.color = theme.hint
@@ -197,7 +208,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 }
                 k.code == K.SHIFT -> {
                     ico.color = if (shiftState == 1) theme.accent else onBg
-                    Icons.draw(c, when (shiftState) { 1 -> Icons.SHIFT_ON; 2 -> Icons.CAPS; else -> Icons.SHIFT }, cx, cy, ctxDp(22f), ico)
+                    Icons.draw(c, if (shiftState == 2) Icons.CAPS else Icons.SHIFT, cx, cy, ctxDp(if (compact) 17f else 22f), ico)
                 }
                 k.code == K.DELETE -> { ico.color = onBg; Icons.draw(c, Icons.DELETE, cx, cy, ctxDp(24f), ico) }
                 k.code == K.GLOBE -> { ico.color = onBg; Icons.draw(c, Icons.GLOBE, cx, cy, ctxDp(20f), ico) }
@@ -324,7 +335,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         val alt = p.alt
         if (alt != null) {
             listener?.onText(alt[p.altIdx])
-            dismissAlt()
+            dismissAlt(true)
         } else if (kr != null && !p.cursorMode) {
             val k = kr.key
             when {
@@ -334,7 +345,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 k.code == K.ENTER || k.code == K.SYM || k.code == K.ABC || k.code == K.SYM2 -> listener?.onKeyCode(k.code)
             }
         }
-        if (previewOwner === p) dismissPreview()
+        if (previewOwner === p) dismissPreview(true)
     }
 
     private fun cancelAll() {
@@ -424,14 +435,33 @@ class KeyboardView(ctx: Context) : View(ctx) {
             previewPopup = it
         }
         try {
-            if (popup.isShowing) popup.update(px, py, pw, ph) else popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py)
+            if (popup.isShowing) { settle(bv); popup.update(px, py, pw, ph) }
+            else { popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py); popIn(bv, pw, ph) }
         } catch (_: Exception) { }
         previewOwner = p
     }
 
-    private fun dismissPreview() {
-        try { previewPopup?.dismiss() } catch (_: Exception) { }
+    private fun dismissPreview(animated: Boolean = false) {
+        val pop = previewPopup
+        val v = previewView
+        if (animated && pop != null && v != null && pop.isShowing) popOut(pop, v)
+        else { v?.animate()?.cancel(); try { pop?.dismiss() } catch (_: Exception) { } }
         previewOwner = null
+    }
+
+    // animações suaves (entrada rápida, saída em fade), como no teclado da Samsung
+    private fun popIn(v: View, pw: Int, ph: Int) {
+        v.animate().cancel()
+        v.alpha = 0f; v.scaleX = 0.88f; v.scaleY = 0.88f
+        v.pivotX = pw / 2f; v.pivotY = ph.toFloat()
+        v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(70).start()
+    }
+
+    private fun settle(v: View) { v.animate().cancel(); v.alpha = 1f; v.scaleX = 1f; v.scaleY = 1f }
+
+    private fun popOut(pop: PopupWindow, v: View) {
+        v.animate().cancel()
+        v.animate().alpha(0f).setDuration(110).withEndAction { try { pop.dismiss() } catch (_: Exception) { } }.start()
     }
 
     // ------------------------------------------------------------------ variações (acentos)
@@ -512,7 +542,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
         try {
             popup.width = pw; popup.height = ph
-            if (popup.isShowing) popup.update(px, py, pw, ph) else popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py)
+            if (popup.isShowing) { settle(av); popup.update(px, py, pw, ph) }
+            else { popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py); popIn(av, pw, ph) }
         } catch (_: Exception) { }
         tick()
     }
@@ -530,8 +561,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
     }
 
-    private fun dismissAlt() {
-        try { altPopup?.dismiss() } catch (_: Exception) { }
+    private fun dismissAlt(animated: Boolean = false) {
+        val pop = altPopup
+        val v = altView
+        if (animated && pop != null && v != null && pop.isShowing) popOut(pop, v)
+        else { v?.animate()?.cancel(); try { pop?.dismiss() } catch (_: Exception) { } }
     }
 
     fun dismissPopups() { dismissPreview(); dismissAlt() }
