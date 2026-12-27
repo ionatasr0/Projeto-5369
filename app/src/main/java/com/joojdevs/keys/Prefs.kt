@@ -30,6 +30,9 @@ class Prefs(ctx: Context) {
     private val sp: SharedPreferences = ctx.applicationContext.getSharedPreferences("joojkeys", Context.MODE_PRIVATE)
 
     var haptic by BoolPref(sp, "haptic", true)
+    var hapticPct by IntPref(sp, "hapticPct", 50)        // 1..100
+    var keySound by BoolPref(sp, "keySound", true)
+    var soundPct by IntPref(sp, "soundPct", 50)          // 1..100
     var keyPreview by BoolPref(sp, "keyPreview", true)
     var autocorrect by BoolPref(sp, "autocorrect", true)
     var suggestions by BoolPref(sp, "suggestions", true)
@@ -59,6 +62,14 @@ class Prefs(ctx: Context) {
     /** Altura das teclas em % ([HEIGHT_MIN]..[HEIGHT_MAX]), separada para em pé e deitado */
     var heightPct by IntPref(sp, "heightPct", 100)
     var heightPctLand by IntPref(sp, "heightPctLand", 100)
+    /** Margem de cada lado com o celular deitado, em % da largura (0..[MARGIN_MAX]) */
+    var marginLand by IntPref(sp, "marginLand", 11)
+    /** Botões escondidos da barra, separados por vírgula (ids de [TopBar]) */
+    private var hiddenToolsRaw by StrPref(sp, "hiddenTools", "")
+    var hiddenTools: Set<Int>
+        get() = hiddenToolsRaw.split(',').mapNotNull { it.toIntOrNull() }.toSet()
+        set(v) { hiddenToolsRaw = v.sorted().joinToString(",") }
+
     /** Tamanho do balão em % (80..140) */
     var balloonPct by IntPref(sp, "balloonPct", 100)
 
@@ -83,6 +94,7 @@ class Prefs(ctx: Context) {
     companion object {
         const val HEIGHT_MIN = 70
         const val HEIGHT_MAX = 150
+        const val MARGIN_MAX = 30
         val THEME_KEYS = setOf("theme", "accent", "photoTs", "photoDim", "photoPos", "photoKeys", "photoDark")
     }
 }

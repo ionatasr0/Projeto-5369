@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.SparseArray
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.PopupWindow
@@ -45,7 +44,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
     var interactive = true
     /** 1 = tamanho normal do balão */
     var balloonScale = 1f
-    var haptic = true
+    /** Vibração e som (null na prévia dos ajustes) */
+    var feedback: Feedback? = null
     var showPreview = true
     var spaceSwipe = true
     var gestureTyping = true
@@ -311,12 +311,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         return true
     }
 
-    private fun tick() {
-        if (haptic) performHapticFeedback(
-            HapticFeedbackConstants.KEYBOARD_TAP,
-            HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING or HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-        )
-    }
+    private fun tick() { feedback?.tick() }
 
     private fun down(id: Int, x: Float, y: Float) {
         for (i in 0 until ptrs.size()) if (ptrs.valueAt(i).gesture) return   // deslizando: ignora outro dedo
@@ -328,12 +323,12 @@ class KeyboardView(ctx: Context) : View(ctx) {
         if (p.canGesture) p.addPt(x, y)
         ptrs.put(id, p)
         invalidateKey(kr)
-        tick()
+        feedback?.key()
         when (kr.key.code) {
             K.DELETE -> {
                 listener?.onKeyCode(K.DELETE)
                 val r = object : Runnable {
-                    override fun run() { listener?.onKeyCode(K.DELETE); tick(); handler.postDelayed(this, 45) }
+                    override fun run() { listener?.onKeyCode(K.DELETE); feedback?.key(); handler.postDelayed(this, 45) }
                 }
                 p.repeatR = r
                 handler.postDelayed(r, 380)

@@ -35,9 +35,23 @@ object Icons {
     const val LOCK = 26
     const val INFO = 27
     const val SWIPE = 28
+    const val SOUND = 29
+    const val VIBRATE = 30
+    const val NUMBERS = 31
+    const val BALLOON = 32
+    const val SPELL = 33
+    const val SUGGEST = 34
 
     private val path = Path()
     private val rect = RectF()
+
+    /** Texto curto no lugar de um desenho. Desenha grande e encolhe: letra com menos de 1 px de tamanho sai torta. */
+    private fun label(c: Canvas, s: String, h: Float, p: Paint) {
+        val size = p.textSize; val align = p.textAlign; val face = p.typeface
+        p.style = Paint.Style.FILL; p.textAlign = Paint.Align.CENTER; p.textSize = 100f; p.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        c.save(); c.scale(h / 100f, h / 100f); c.drawText(s, 0f, 36f, p); c.restore()
+        p.textSize = size; p.textAlign = align; p.typeface = face
+    }
 
     /** [p] precisa ter cor definida; o estilo é ajustado aqui dentro e restaurado no fim. */
     fun draw(c: Canvas, kind: Int, cx: Float, cy: Float, s: Float, p: Paint) {
@@ -202,6 +216,36 @@ object Icons {
                 c.drawCircle(0f, 0f, 0.44f, p)
                 c.drawLine(0f, -0.02f, 0f, 0.22f, p)
                 p.style = Paint.Style.FILL; c.drawCircle(0f, -0.2f, 0.06f, p)
+            }
+            SOUND -> {
+                p.style = Paint.Style.STROKE
+                path.reset(); path.moveTo(-0.44f, -0.14f); path.lineTo(-0.24f, -0.14f); path.lineTo(0.02f, -0.36f); path.lineTo(0.02f, 0.36f)
+                path.lineTo(-0.24f, 0.14f); path.lineTo(-0.44f, 0.14f); path.close(); c.drawPath(path, p)
+                rect.set(-0.12f, -0.2f, 0.26f, 0.2f); c.drawArc(rect, -50f, 100f, false, p)
+                rect.set(-0.2f, -0.36f, 0.46f, 0.36f); c.drawArc(rect, -50f, 100f, false, p)
+            }
+            VIBRATE -> {
+                p.style = Paint.Style.STROKE
+                rect.set(-0.2f, -0.42f, 0.2f, 0.42f); c.drawRoundRect(rect, 0.08f, 0.08f, p)
+                c.drawLine(-0.36f, -0.2f, -0.36f, 0.2f, p); c.drawLine(0.36f, -0.2f, 0.36f, 0.2f, p)
+                c.drawLine(-0.5f, -0.1f, -0.5f, 0.1f, p); c.drawLine(0.5f, -0.1f, 0.5f, 0.1f, p)
+            }
+            NUMBERS -> label(c, "123", 0.52f, p)
+            BALLOON -> {
+                p.style = Paint.Style.STROKE
+                path.reset(); path.moveTo(-0.34f, -0.46f); path.lineTo(0.34f, -0.46f); path.lineTo(0.34f, 0.02f); path.lineTo(0.16f, 0.16f)
+                path.lineTo(0.16f, 0.46f); path.lineTo(-0.16f, 0.46f); path.lineTo(-0.16f, 0.16f); path.lineTo(-0.34f, 0.02f); path.close()
+                c.drawPath(path, p)
+            }
+            SPELL -> {
+                c.save(); c.translate(0f, -0.16f); label(c, "Abc", 0.46f, p); c.restore()
+                p.style = Paint.Style.STROKE
+                path.reset(); path.moveTo(-0.2f, 0.28f); path.lineTo(-0.04f, 0.44f); path.lineTo(0.28f, 0.14f); c.drawPath(path, p)
+            }
+            SUGGEST -> {
+                p.style = Paint.Style.STROKE
+                rect.set(-0.5f, -0.22f, 0.5f, 0.22f); c.drawRoundRect(rect, 0.1f, 0.1f, p)
+                c.drawLine(-0.16f, -0.1f, -0.16f, 0.1f, p); c.drawLine(0.16f, -0.1f, 0.16f, 0.1f, p)
             }
             SWIPE -> {
                 p.style = Paint.Style.STROKE

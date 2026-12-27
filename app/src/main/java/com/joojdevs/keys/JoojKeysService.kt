@@ -36,6 +36,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private lateinit var prefs: Prefs
     private lateinit var predictor: Predictor
+    private lateinit var feedback: Feedback
     private lateinit var clipStore: ClipboardStore
     private var clipManager: ClipboardManager? = null
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -52,7 +53,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         if (kb == null) return@OnSharedPreferenceChangeListener
         when (key) {
             in Prefs.THEME_KEYS -> { uiPost.removeCallbacks(rebuildTheme); uiPost.postDelayed(rebuildTheme, 60) }
-            "heightPct", "heightPctLand", "haptic", "keyPreview", "balloonPct", "spaceSwipe", "gestureTyping" -> applyPrefsToView()
+            "heightPct", "heightPctLand", "marginLand", "hiddenTools", "keyPreview", "balloonPct", "spaceSwipe", "gestureTyping" -> applyPrefsToView()
+            "haptic", "hapticPct", "keySound", "soundPct" -> feedback.load(prefs)
             "numberRow", "showGlobe" -> { applyLayout(); fitPanel() }
             "autocorrect", "suggestions", "learn" -> { classifyField(currentInputEditorInfo); refreshSuggestions() }
         }
@@ -96,6 +98,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         super.onCreate()
         prefs = Prefs(this)
         predictor = Predictor(this)
+        feedback = Feedback(this).also { it.load(prefs) }
         clipStore = ClipboardStore(this)
         lang = prefs.language
         predictor.setLanguage(lang)
@@ -108,6 +111,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         clipManager?.removePrimaryClipChangedListener(clipListener)
         prefs.unlisten(prefListener)
         uiPost.removeCallbacks(rebuildTheme)
+        feedback.release()
         predictor.save()
         super.onDestroy()
     }
@@ -141,13 +145,14 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private fun applyPrefsToView() {
         val k = kb ?: return
         landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val inset = if (landscape) resources.displayMetrics.widthPixels * 0.11f else 0f
+        val inset = if (landscape) resources.displayMetrics.widthPixels * prefs.marginLand.coerceIn(0, Prefs.MARGIN_MAX) / 100f else 0f
         k.compact = landscape
         k.sideInset = inset
         top?.landscape = landscape
+        top?.tools = TopBar.visible(prefs.hiddenTools)
         top?.sideInset = inset
         k.theme = uiTheme
-        k.haptic = prefs.haptic
+        k.feedback = feedback
         k.showPreview = prefs.keyPreview
         k.spaceSwipe = prefs.spaceSwipe
         k.gestureTyping = prefs.gestureTyping && gestureField
@@ -723,7 +728,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         closePanel(false)
         val root = rootView ?: return
         val strip = HeightStrip(this, uiTheme, if (landscape) prefs.heightPctLand else prefs.heightPct,
-            { if (landscape) prefs.heightPctLand = it else prefs.heightPct = it }) { closeHeight(); top?.toolsMode = false }
+            { if (landscape) prefs.heightPctLand = it else prefs.heightPct = it },
+            if (landscape) prefs.marginLand else null, { prefs.marginLand = it }) { closeHeight(); top?.toolsMode = false }
         heightStrip = strip
         root.addView(strip, 1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48f).toInt()))
         top?.toolsMode = true

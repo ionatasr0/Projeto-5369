@@ -58,7 +58,9 @@ class SettingsActivity : Activity() {
         listOf(
             Page("theme", "Temas", "Cores, sua foto, cor de destaque", Icons.PALETTE) { themePage() },
             Page("size", "Tamanho e teclas", "Altura, balão, linha de números", Icons.HEIGHT) { sizePage() },
+            Page("feel", "Som e vibração", "Clique das teclas e intensidade", Icons.SOUND) { feelPage() },
             Page("typing", "Digitação", "Corretor, sugestões, deslizar", Icons.KEYBOARD) { typingPage() },
+            Page("bar", "Botões da barra", "Escolha o que aparece em cima das teclas", Icons.TOOLS) { barPage() },
             Page("clip", "Área de transferência", "Histórico e capturas de tela", Icons.CLIPBOARD) { clipPage() },
             Page("privacy", "Privacidade", "O que fica guardado e como apagar", Icons.LOCK) { privacyPage() },
             Page("about", "Sobre", "Versão, tradução e créditos", Icons.INFO) { aboutPage() },
@@ -203,6 +205,8 @@ class SettingsActivity : Activity() {
         h.addView(slider("Em pé", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, prefs.heightPct) { prefs.heightPct = it; refreshPreview() })
         h.addView(divider())
         h.addView(slider("Deitado", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, prefs.heightPctLand) { prefs.heightPctLand = it; refreshPreview() })
+        h.addView(divider())
+        h.addView(slider("Margem dos lados, deitado", 0, Prefs.MARGIN_MAX, prefs.marginLand, { if (it == 0) "sem margem" else "$it%" }) { prefs.marginLand = it; refreshPreview() })
         hint("Também dá para mudar direto no teclado: toque nos quadradinhos e depois na seta ↕.")
         title("Balão da letra")
         val b = group()
@@ -214,8 +218,26 @@ class SettingsActivity : Activity() {
         k.addView(switch("Linha de números", "1 2 3… sempre em cima", prefs.numberRow) { prefs.numberRow = it; refreshPreview() })
         k.addView(divider())
         k.addView(switch("Botão de idioma (globo)", "Desligado: segure o espaço para trocar", prefs.showGlobe) { prefs.showGlobe = it; refreshPreview() })
-        k.addView(divider())
-        k.addView(switch("Vibrar ao digitar", null, prefs.haptic) { prefs.haptic = it })
+    }
+
+    private var feedback: Feedback? = null
+    private fun feedback() = (feedback ?: Feedback(this).also { feedback = it }).also { it.load(prefs) }
+
+    override fun onDestroy() { feedback?.release(); feedback = null; super.onDestroy() }
+
+    private fun feelPage() {
+        val f = feedback()
+        title("Vibração")
+        val v = group()
+        v.addView(switch("Vibrar ao digitar", if (f.canVibrate) null else "Este aparelho não tem motor de vibração", prefs.haptic) { prefs.haptic = it; if (it) feedback().tick() })
+        v.addView(divider())
+        v.addView(slider("Intensidade", 1, 100, prefs.hapticPct, onStop = { feedback().tick() }) { prefs.hapticPct = it })
+        title("Som")
+        val s = group()
+        s.addView(switch("Clique ao digitar", "Fica mudo se o celular estiver no silencioso ou só vibrando", prefs.keySound) { prefs.keySound = it; if (it) feedback().click() })
+        s.addView(divider())
+        s.addView(slider("Volume do clique", 1, 100, prefs.soundPct, onStop = { feedback().click() }) { prefs.soundPct = it })
+        hint("Solte a barra para sentir ou ouvir como ficou. O clique também acompanha o volume do sistema do Android.")
     }
 
     private fun typingPage() {
@@ -230,6 +252,26 @@ class SettingsActivity : Activity() {
         val g = group()
         g.addView(switch("Deslizar para escrever", "Passe o dedo pelas letras sem soltar", prefs.gestureTyping) { prefs.gestureTyping = it }); g.addView(divider())
         g.addView(switch("Mover o cursor pelo espaço", "Deslize na barra de espaço", prefs.spaceSwipe) { prefs.spaceSwipe = it })
+    }
+
+    private fun barPage() {
+        addPreview(true)
+        title("Mostrar na barra")
+        val g = group()
+        val names = mapOf(
+            TopBar.TOOL_EMOJI to "Emojis", TopBar.TOOL_TRANSLATE to "Traduzir", TopBar.TOOL_CLIPBOARD to "Área de transferência",
+            TopBar.TOOL_EDIT to "Edição de texto", TopBar.TOOL_HEIGHT to "Tamanho do teclado",
+        )
+        for ((i, e) in names.entries.withIndex()) {
+            if (i > 0) g.addView(divider(68f))
+            val r = switch(e.value, null, e.key !in prefs.hiddenTools) { on ->
+                prefs.hiddenTools = if (on) prefs.hiddenTools - e.key else prefs.hiddenTools + e.key
+                refreshPreview()
+            } as LinearLayout
+            r.addView(IconButton(this, TopBar.iconOf(e.key), ink), 0, LinearLayout.LayoutParams(dpi(36f), dpi(36f)).also { it.marginEnd = dpi(14f) })
+            g.addView(r)
+        }
+        hint("O botão de ajustes rápidos fica sempre na barra, para você conseguir voltar aqui.")
     }
 
     private fun clipPage() {
@@ -300,7 +342,10 @@ class SettingsActivity : Activity() {
 
     // ------------------------------------------------------------------ prévia
 
-    private fun addPreview() {
+    private var previewTools = false
+
+    private fun addPreview(tools: Boolean = false) {
+        previewTools = tools
         val f = FrameLayout(this).apply { clipToOutline = true; background = roundBg(card, dp(16f)) }
         preview = f
         root.addView(f, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.setMargins(dpi(16f), dpi(4f), dpi(16f), dpi(4f)) })
@@ -311,11 +356,15 @@ class SettingsActivity : Activity() {
         val f = preview ?: return
         val t = KbTheme.resolve(this, prefs)
         val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val inset = if (land) resources.displayMetrics.widthPixels * prefs.marginLand / 100f else 0f
         Layouts.showGlobe = prefs.showGlobe
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = t.backdrop() }
-        box.addView(TopBar(this).apply { theme = t; setSlots(listOf(Slot("ficou"), Slot("lindo", bold = true), Slot("demais"))) })
+        box.addView(TopBar(this).apply {
+            theme = t; landscape = land; tools = TopBar.visible(prefs.hiddenTools); toolsMode = previewTools
+            sideInset = inset; setSlots(listOf(Slot("ficou"), Slot("lindo", bold = true), Slot("demais")))
+        })
         box.addView(KeyboardView(this).apply {
-            theme = t; interactive = false; compact = true
+            theme = t; interactive = false; compact = true; sideInset = inset
             rowHeightPx = dp(if (land) 26f else 40f) * (if (land) prefs.heightPctLand else prefs.heightPct) / 100f
             spaceLabel = "Português"
             setLayout(Layouts.build(Layer.LETTERS, prefs.numberRow || land, "pt"))
@@ -383,7 +432,7 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun slider(title: String, min: Int, max: Int, value: Int, show: (Int) -> String = { "$it%" }, onChange: (Int) -> Unit): View {
+    private fun slider(title: String, min: Int, max: Int, value: Int, show: (Int) -> String = { "$it%" }, onStop: () -> Unit = {}, onChange: (Int) -> Unit): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), dpi(12f), dpi(8f), dpi(8f)) }
         val v0 = value.coerceIn(min, max)
         val now = text(show(v0), 14f, muted).apply { setPadding(0, 0, dpi(8f), 0) }
@@ -397,7 +446,7 @@ class SettingsActivity : Activity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { now.text = show(p + min); onChange(p + min) }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { onStop() }
             })
         })
         return box

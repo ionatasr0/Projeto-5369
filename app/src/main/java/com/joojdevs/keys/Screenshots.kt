@@ -41,27 +41,52 @@ object Screenshots {
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
+    /** [recent]: últimas imagens da galeria, para quando nenhuma parece captura. [seen]: quantas o Android deixou ver. */
+    class Result(
+        val shots: List<Shot> = emptyList(), val recent: List<Shot> = emptyList(),
+        val seen: Int = 0, val error: String? = null, val loading: Boolean = true,
+    )
+
+    private val words = listOf("screenshot", "screen_shot", "screen-shot", "screen shot", "captura", "screencap")
+
+    /**
+     * Olha as imagens mais novas e separa as capturas. Cada marca (e cada idioma) usa pasta e nome diferentes,
+     * então confere pasta, álbum e nome; se nada bater, vale a imagem que tem o tamanho exato da tela.
+     */
     @Suppress("DEPRECATION")
-    private fun query(ctx: Context, limit: Int): List<Shot> {
-        val out = ArrayList<Shot>()
+    private fun query(ctx: Context, limit: Int): Result {
+        val named = ArrayList<Shot>(); val sized = ArrayList<Shot>(); val recent = ArrayList<Shot>()
+        var seen = 0
+        val size = android.graphics.Point()
+        try { (ctx.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.getRealSize(size) } catch (_: Exception) { }
+        val short = minOf(size.x, size.y); val long = maxOf(size.x, size.y)
         try {
-            // Samsung guarda em DCIM/Screenshots, Motorola em Pictures/Screenshots
-            val col = if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA
-            val cols = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.MIME_TYPE)
-            ctx.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cols, "$col LIKE ? OR $col LIKE ?", arrayOf("%Screenshot%", "%Captura%"),
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
-            )?.use { c ->
-                while (c.moveToNext() && out.size < limit) {
+            val m = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val cols = arrayOf(
+                MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.MIME_TYPE,
+                if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.RELATIVE_PATH else MediaStore.Images.Media.DATA,
+                MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT,
+            )
+            val c = ctx.contentResolver.query(m, cols, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")
+                ?: return Result(error = "sem resposta", loading = false)
+            c.use {
+                while (c.moveToNext() && seen < 1500 && named.size < limit) {
+                    seen++
                     val id = c.getLong(0)
-                    out += Shot(id, ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id), c.getLong(1) * 1000, c.getString(2) ?: "image/png")
+                    val s = Shot(id, ContentUris.withAppendedId(m, id), c.getLong(1) * 1000, c.getString(2) ?: "image/png")
+                    if (recent.size < limit) recent += s
+                    val where = "${c.getString(3)}|${c.getString(4)}|${c.getString(5)}".lowercase()
+                    val w = c.getInt(6); val h = c.getInt(7)
+                    if (words.any { it in where }) named += s
+                    else if (long > 0 && minOf(w, h) == short && maxOf(w, h) == long && sized.size < limit) sized += s
                 }
             }
-        } catch (_: Exception) { }
-        return out
+        } catch (e: Exception) { return Result(seen = seen, error = e.javaClass.simpleName, loading = false) }
+        return Result(named.ifEmpty { sized }, recent, seen, null, false)
     }
 
-    fun loadAsync(ctx: Context, limit: Int, done: (List<Shot>) -> Unit) {
+    fun loadAsync(ctx: Context, limit: Int, done: (Result) -> Unit) {
         val app = ctx.applicationContext
         Thumbs.exec.execute { val r = query(app, limit); Thumbs.main.post { done(r) } }
     }
@@ -93,15 +118,20 @@ object Thumbs {
 
 /** Um teclado não pode pedir permissão sozinho: esta tela invisível pede e some. */
 class PhotoPermissionActivity : Activity() {
+    private var before = Screenshots.Access.NONE
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        before = Screenshots.access(this)
         if (savedInstanceState == null) requestPermissions(Screenshots.permissions(), 1)
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        if (Screenshots.access(this) == Screenshots.Access.NONE && perms.isNotEmpty() && perms.none { shouldShowRequestPermissionRationale(it) }) {
-            // negado de vez: só dá para liberar na tela do sistema
-            Toast.makeText(this, "Libere em Permissões > Fotos e vídeos", Toast.LENGTH_LONG).show()
+        val now = Screenshots.access(this)
+        val blocked = now == Screenshots.Access.NONE && perms.isNotEmpty() && perms.none { shouldShowRequestPermissionRationale(it) }
+        if (blocked || (now == Screenshots.Access.PARTIAL && before == Screenshots.Access.PARTIAL)) {
+            // negado de vez, ou continuou só com algumas: o caminho certo é a tela do sistema
+            Toast.makeText(this, "Em Permissões > Fotos e vídeos, marque Sempre permitir todas", Toast.LENGTH_LONG).show()
             try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { }
         }
         finish()

@@ -130,7 +130,8 @@ class ClipboardPanel(
     private enum class Filter(val label: String) { ALL("Tudo"), SHOTS("Capturas"), TEXT("Textos"), LINKS("Links"), IMAGES("Imagens"), PINNED("Fixados") }
 
     private var filter = Filter.ALL
-    private var shots: List<Screenshots.Shot> = emptyList()
+    private var found = Screenshots.Result()
+    private val shots get() = found.shots
     private val landscape = ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     private val cols = if (landscape) 4 else 2
     private val tabs = LinearLayout(ctx).apply { orientation = HORIZONTAL; setPadding(ctx.dpi(6f), 0, ctx.dpi(6f), 0) }
@@ -164,8 +165,8 @@ class ClipboardPanel(
         rebuild()
         scroll.scrollTo(0, 0)
         if (prefs.screenshots && Screenshots.access(context) != Screenshots.Access.NONE)
-            Screenshots.loadAsync(context, 24) { shots = it; if (isAttachedToWindow) rebuild() }
-        else shots = emptyList()
+            Screenshots.loadAsync(context, 24) { found = it; if (isAttachedToWindow) rebuild() }
+        else found = Screenshots.Result()
     }
 
     override fun onHide() { store.onChange = null; uiHandler.removeCallbacks(unconfirm) }
@@ -295,14 +296,15 @@ class ClipboardPanel(
 
     private fun shotStrip() {
         val ctx = context
-        if (Screenshots.access(ctx) == Screenshots.Access.NONE) {
+        val acc = Screenshots.access(ctx)
+        if (acc == Screenshots.Access.NONE || (acc == Screenshots.Access.PARTIAL && shots.isEmpty())) {
             val row = LinearLayout(ctx).apply {
                 orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPressable(theme.card, theme.cardPressed, ctx.dp(12f)); setPadding(ctx.dpi(8f), ctx.dpi(8f), ctx.dpi(12f), ctx.dpi(8f))
                 setOnClickListener { host.askPhotoAccess() }
             }
             row.addView(IconButton(ctx, Icons.IMAGE, theme.accent), LayoutParams(ctx.dpi(36f), ctx.dpi(32f)))
-            row.addView(TextView(ctx).apply { text = "Mostrar capturas de tela aqui"; setTextColor(theme.text); textSize = 14f }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(TextView(ctx).apply { text = if (acc == Screenshots.Access.NONE) "Mostrar capturas de tela aqui" else "Só posso ver algumas fotos. Libere todas para as capturas aparecerem"; setTextColor(theme.text); textSize = 14f }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(TextView(ctx).apply { text = "Permitir"; setTextColor(theme.accent); textSize = 14f; typeface = Typeface.DEFAULT_BOLD })
             list.addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.setMargins(ctx.dpi(3f), ctx.dpi(5f), ctx.dpi(3f), ctx.dpi(2f)) })
             return
@@ -321,9 +323,15 @@ class ClipboardPanel(
             Screenshots.Access.PARTIAL -> note("Só aparecem as fotos que você escolheu. Para as novas entrarem sozinhas, permita todas.", "Permitir todas") { host.askPhotoAccess() }
             else -> { }
         }
-        if (shots.isEmpty()) { note("Nenhuma captura de tela encontrada."); return }
+        val items = shots.ifEmpty { found.recent }
+        if (found.loading) { note("Procurando…"); return }
+        if (shots.isEmpty()) note(when {
+            found.error != null -> "O Android não deixou ler as fotos (${found.error})."
+            found.seen == 0 -> "O Android não me mostrou nenhuma foto deste aparelho."
+            else -> "Não achei capturas entre as ${found.seen} imagens mais novas. Estas são as últimas da galeria:"
+        })
         val n = if (landscape) 8 else 4
-        for (chunk in shots.chunked(n)) {
+        for (chunk in items.chunked(n)) {
             val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
             for (s in chunk) row.addView(shotView(s), LayoutParams(0, ctx.dpi(124f), 1f).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
             repeat(n - chunk.size) { row.addView(View(ctx), LayoutParams(0, 1, 1f).also { it.setMargins(ctx.dpi(3f), 0, ctx.dpi(3f), 0) }) }
@@ -571,31 +579,40 @@ class EditPanel(ctx: Context, theme: KbTheme, host: PanelHost) : Panel(ctx, them
 
 // ====================================================================== Ajustes rápidos
 
-/** Barra fina entre as ferramentas e as teclas: arraste e veja o teclado mudar de altura na hora. */
-class HeightStrip(ctx: Context, theme: KbTheme, value: Int, private val onChange: (Int) -> Unit, onDone: () -> Unit) : LinearLayout(ctx) {
-    private val label = TextView(ctx).apply { setTextColor(theme.text); textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }
-    private val bar = SeekBar(ctx)
+/** Barra fina entre as ferramentas e as teclas: arraste e veja o teclado mudar na hora. Deitado, também ajusta a margem. */
+class HeightStrip(
+    ctx: Context, private val theme: KbTheme, height: Int, onHeight: (Int) -> Unit,
+    margin: Int?, onMargin: (Int) -> Unit, onDone: () -> Unit,
+) : LinearLayout(ctx) {
+    private val h = ctx.dpi(36f)
 
     init {
         orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         setPadding(ctx.dpi(8f), 0, ctx.dpi(8f), 0)
         setBackgroundColor(theme.panelBg)
-        val tint = android.content.res.ColorStateList.valueOf(theme.accent)
-        bar.progressTintList = tint; bar.thumbTintList = tint
-        bar.max = Prefs.HEIGHT_MAX - Prefs.HEIGHT_MIN
-        bar.progress = value - Prefs.HEIGHT_MIN
-        label.text = "$value%"
-        bar.contentDescription = "Altura do teclado"
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { label.text = "${p + Prefs.HEIGHT_MIN}%"; onChange(p + Prefs.HEIGHT_MIN) }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
-        })
-        val h = ctx.dpi(36f)
-        addView(label, LayoutParams(ctx.dpi(50f), h))
-        addView(bar, LayoutParams(0, h, 1f))
-        addView(makeChip(ctx, theme, "Padrão").apply { setOnClickListener { bar.progress = 100 - Prefs.HEIGHT_MIN } }, LayoutParams(ctx.dpi(70f), h).also { it.marginStart = ctx.dpi(4f) })
+        val bars = ArrayList<Pair<SeekBar, Int>>()
+        bars += bar(if (margin != null) "↕" else "", "Altura do teclado", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, height, onHeight) to 100 - Prefs.HEIGHT_MIN
+        if (margin != null) bars += bar("↔", "Margem dos lados", 0, Prefs.MARGIN_MAX, margin, onMargin) to 11
+        addView(makeChip(ctx, theme, "Padrão").apply { setOnClickListener { for ((b, d) in bars) b.progress = d } }, LayoutParams(ctx.dpi(70f), h).also { it.marginStart = ctx.dpi(4f) })
         addView(makeChip(ctx, theme, "Pronto", true).apply { setOnClickListener { onDone() } }, LayoutParams(ctx.dpi(70f), h).also { it.marginStart = ctx.dpi(6f) })
+    }
+
+    private fun bar(mark: String, name: String, min: Int, max: Int, value: Int, onChange: (Int) -> Unit): SeekBar {
+        val v0 = value.coerceIn(min, max)
+        val label = TextView(context).apply { setTextColor(theme.text); textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; maxLines = 1; text = "$mark $v0%".trim() }
+        val tint = android.content.res.ColorStateList.valueOf(theme.accent)
+        val b = SeekBar(context).apply {
+            progressTintList = tint; thumbTintList = tint
+            this.max = max - min; progress = v0 - min; contentDescription = name
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { label.text = "$mark ${p + min}%".trim(); onChange(p + min) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        addView(label, LayoutParams(context.dpi(if (mark.isEmpty()) 50f else 64f), h))
+        addView(b, LayoutParams(0, h, 1f))
+        return b
     }
 }
 
@@ -604,8 +621,9 @@ class QuickPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val pref
     private val col = LinearLayout(ctx).apply { orientation = VERTICAL; setPadding(ctx.dpi(5f), 0, ctx.dpi(5f), ctx.dpi(8f)) }
 
     init {
-        headerExtra.addView(makeChip(ctx, theme, "Todos os ajustes").apply { setOnClickListener { host.openSettings() } },
-            LayoutParams(ctx.dpi(136f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
+        headerExtra.addView(IconButton(ctx, Icons.SETTINGS, theme.text).apply {
+            contentDescription = "Todos os ajustes"; setPressable(theme.card, theme.cardPressed, ctx.dp(10f)); setOnClickListener { host.openSettings() }
+        }, LayoutParams(ctx.dpi(52f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
         body.addView(ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(col) }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
@@ -619,22 +637,36 @@ class QuickPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val pref
         }, LayoutParams(ctx.dpi(74f), ctx.dpi(72f)))
         col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(themes) })
 
-        val tiles = ArrayList<TextView>()
-        fun toggle(label: String, get: () -> Boolean, set: (Boolean) -> Unit) {
-            tiles += makeChip(ctx, theme, label, get()).apply { textSize = 13f; setOnClickListener { set(!get()); applyChipStyle(theme, get()) } }
+        // só ícones: aceso = ligado. Segurar mostra o nome.
+        val tiles = ArrayList<View>()
+        fun tile(icon: Int, name: String, on: () -> Boolean, tap: () -> Unit) {
+            val v = IconButton(ctx, icon, theme.text, 22f)
+            fun paint() {
+                v.tint = if (on()) theme.onAccent else theme.text
+                v.setPressable(if (on()) theme.accent else theme.card, theme.cardPressed, ctx.dp(14f))
+                v.contentDescription = name
+                v.invalidate()
+            }
+            paint()
+            v.setOnClickListener { tap(); paint() }
+            v.setOnLongClickListener { android.widget.Toast.makeText(ctx, name, android.widget.Toast.LENGTH_SHORT).show(); true }
+            tiles += v
         }
-        tiles += makeChip(ctx, theme, "↕ Altura").apply { textSize = 13f; setOnClickListener { host.openHeight() } }
-        toggle("Nº em cima", { prefs.numberRow }) { prefs.numberRow = it }
-        toggle("Vibração", { prefs.haptic }) { prefs.haptic = it }
-        toggle("Balão", { prefs.keyPreview }) { prefs.keyPreview = it }
-        toggle("Deslizar", { prefs.gestureTyping }) { prefs.gestureTyping = it }
-        toggle("Corretor", { prefs.autocorrect }) { prefs.autocorrect = it }
-        toggle("Sugestões", { prefs.suggestions }) { prefs.suggestions = it }
-        toggle("Globo", { prefs.showGlobe }) { prefs.showGlobe = it }
-        tiles += makeChip(ctx, theme, "Temas…").apply { textSize = 13f; setOnClickListener { host.openSettings("theme") } }
-        for (chunk in tiles.chunked(3)) {
+        fun toggle(icon: Int, name: String, get: () -> Boolean, set: (Boolean) -> Unit) = tile(icon, name, get) { set(!get()) }
+        toggle(Icons.VIBRATE, "Vibração", { prefs.haptic }) { prefs.haptic = it }
+        toggle(Icons.SOUND, "Som das teclas", { prefs.keySound }) { prefs.keySound = it }
+        toggle(Icons.BALLOON, "Balão da letra", { prefs.keyPreview }) { prefs.keyPreview = it }
+        toggle(Icons.SWIPE, "Deslizar para escrever", { prefs.gestureTyping }) { prefs.gestureTyping = it }
+        toggle(Icons.SPELL, "Corretor", { prefs.autocorrect }) { prefs.autocorrect = it }
+        toggle(Icons.SUGGEST, "Sugestões", { prefs.suggestions }) { prefs.suggestions = it }
+        toggle(Icons.NUMBERS, "Linha de números", { prefs.numberRow }) { prefs.numberRow = it }
+        toggle(Icons.GLOBE, "Botão de idioma", { prefs.showGlobe }) { prefs.showGlobe = it }
+        tile(Icons.HEIGHT, "Tamanho do teclado", { false }) { host.openHeight() }
+        tile(Icons.PALETTE, "Temas", { false }) { host.openSettings("theme") }
+        val n = if (ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 10 else 5
+        for (chunk in tiles.chunked(n)) {
             val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
-            for (t in chunk) row.addView(t, LayoutParams(0, ctx.dpi(42f), 1f).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
+            for (t in chunk) row.addView(t, LayoutParams(0, ctx.dpi(48f), 1f).also { it.setMargins(ctx.dpi(4f), ctx.dpi(4f), ctx.dpi(4f), ctx.dpi(4f)) })
             col.addView(row)
         }
     }

@@ -35,7 +35,13 @@ class TopBar(ctx: Context) : View(ctx) {
         const val TOOL_EDIT = 3
         const val TOOL_HEIGHT = 4
         const val TOOL_SETTINGS = 5
-        private const val TOOLS = 6
+        /** Todos os botões, na ordem da barra. O de ajustes fica sempre, para ninguém se trancar do lado de fora. */
+        val ALL = listOf(TOOL_EMOJI, TOOL_TRANSLATE, TOOL_CLIPBOARD, TOOL_EDIT, TOOL_HEIGHT, TOOL_SETTINGS)
+        fun visible(hidden: Set<Int>) = ALL.filter { it == TOOL_SETTINGS || it !in hidden }
+        fun iconOf(id: Int) = when (id) {
+            TOOL_EMOJI -> Icons.EMOJI; TOOL_TRANSLATE -> Icons.TRANSLATE; TOOL_CLIPBOARD -> Icons.CLIPBOARD
+            TOOL_EDIT -> Icons.EDIT; TOOL_HEIGHT -> Icons.HEIGHT; else -> Icons.SETTINGS
+        }
         private const val SLOTS = 3
         private const val NONE = -2
         private const val TOGGLE = -1
@@ -45,6 +51,10 @@ class TopBar(ctx: Context) : View(ctx) {
     var listener: Listener? = null
     var theme = KbTheme(false)
         set(v) { field = v; invalidate() }
+
+    /** Botões que aparecem, em ordem */
+    var tools: List<Int> = ALL
+        set(v) { if (field != v) { field = v; pressed = NONE; invalidate() } }
 
     /** Em pé: false = sugestões, true = ferramentas */
     var toolsMode = false
@@ -82,13 +92,13 @@ class TopBar(ctx: Context) : View(ctx) {
     private fun left() = sideInset + (if (landscape) 0f else btnW)
     private fun right() = width - sideInset
     /** Onde acabam as sugestões e começam as ferramentas */
-    private fun split() = if (!landscape) (if (toolsMode) left() else right()) else left() + (right() - left()) * 0.56f
+    private fun split() = if (!landscape) (if (toolsMode) left() else right()) else right() - minOf((right() - left()) * 0.44f, tools.size * context.dp(56f))
 
     private fun hit(x: Float): Int {
         if (!landscape && x < left()) return TOGGLE
         val s = split()
         return if (showSlots && x < s) ((x - left()) / ((s - left()) / SLOTS)).toInt().coerceIn(0, SLOTS - 1)
-        else TOOL_BASE + ((x - s) / ((right() - s) / TOOLS)).toInt().coerceIn(0, TOOLS - 1)
+        else TOOL_BASE + tools[((x - s) / ((right() - s) / tools.size)).toInt().coerceIn(0, tools.size - 1)]
     }
 
     override fun onDraw(c: Canvas) {
@@ -109,19 +119,15 @@ class TopBar(ctx: Context) : View(ctx) {
 
     private fun drawTools(c: Canvas, cy: Float) {
         val x0 = split()
-        val cw = (right() - x0) / TOOLS
-        for (i in 0 until TOOLS) {
-            val cx = x0 + (i + 0.5f) * cw
+        val cw = (right() - x0) / tools.size
+        for ((n, i) in tools.withIndex()) {
+            val cx = x0 + (n + 0.5f) * cw
             val active = i == activeTool
             p.style = Paint.Style.FILL
             p.color = if (pressed == TOOL_BASE + i) theme.fnPressed else if (active) withAlpha(theme.accent, 0x33) else theme.fn
             c.drawCircle(cx, cy, minOf(context.dp(if (landscape) 15f else 18f), cw / 2 - context.dp(2f)), p)
             p.color = if (active) theme.accent else theme.text
-            val kind = when (i) {
-                TOOL_EMOJI -> Icons.EMOJI; TOOL_TRANSLATE -> Icons.TRANSLATE; TOOL_CLIPBOARD -> Icons.CLIPBOARD
-                TOOL_EDIT -> Icons.EDIT; TOOL_HEIGHT -> Icons.HEIGHT; else -> Icons.SETTINGS
-            }
-            Icons.draw(c, kind, cx, cy, context.dp(if (landscape) 17f else 20f), p)
+            Icons.draw(c, iconOf(i), cx, cy, context.dp(if (landscape) 17f else 20f), p)
         }
     }
 
