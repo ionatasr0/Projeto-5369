@@ -633,12 +633,15 @@ class QuickPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val pref
     override fun onShow() {
         val ctx = context
         col.removeAllViews()
+        val land = KbTheme.isLandscape(ctx)
         val themes = LinearLayout(ctx).apply { orientation = HORIZONTAL }
         val ids = listOf(Themes.SYSTEM, Themes.LIGHT, Themes.DARK) + (if (prefs.photoTs != 0L) listOf(Themes.PHOTO) else emptyList()) + Themes.colors.map { it.id }
         for (id in ids) themes.addView(ThemeSwatch(ctx, KbTheme.resolve(ctx, prefs, id), Themes.nameOf(id).removePrefix("Igual ao ").replaceFirstChar { it.uppercase() }, prefs.theme == id, theme.text, theme.accent).apply {
             setOnClickListener { prefs.theme = id }
-        }, LayoutParams(ctx.dpi(74f), ctx.dpi(72f)))
-        col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(themes) })
+        }, if (land) LayoutParams(0, ctx.dpi(64f), 1f) else LayoutParams(ctx.dpi(74f), ctx.dpi(72f)))
+        // deitado cabem todos, repartindo a largura; em pé a fileira rola
+        if (land) col.addView(themes, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        else col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(themes) })
 
         // só ícones: aceso = ligado. Segurar mostra o nome.
         val tiles = ArrayList<View>()
@@ -662,11 +665,12 @@ class QuickPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val pref
         toggle(Icons.SWIPE, "Deslizar para escrever", { prefs.gestureTyping }) { prefs.gestureTyping = it }
         toggle(Icons.SPELL, "Corretor", { prefs.autocorrect }) { prefs.autocorrect = it }
         toggle(Icons.SUGGEST, "Sugestões", { prefs.suggestions }) { prefs.suggestions = it }
-        toggle(Icons.NUMBERS, "Linha de números", { prefs.numberRow }) { prefs.numberRow = it }
+        if (land) toggle(Icons.NUMBERS, "Linha de números (deitado)", { prefs.numberRowLand }) { prefs.numberRowLand = it }
+        else toggle(Icons.NUMBERS, "Linha de números", { prefs.numberRow }) { prefs.numberRow = it }
         toggle(Icons.GLOBE, "Botão de idioma", { prefs.showGlobe }) { prefs.showGlobe = it }
         tile(Icons.HEIGHT, "Tamanho do teclado", { false }) { host.openHeight() }
         tile(Icons.PALETTE, "Temas", { false }) { host.openSettings("theme") }
-        val n = if (ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 10 else 5
+        val n = if (land) 10 else 5
         for (chunk in tiles.chunked(n)) {
             val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
             for (t in chunk) row.addView(t, LayoutParams(0, ctx.dpi(48f), 1f).also { it.setMargins(ctx.dpi(4f), ctx.dpi(4f), ctx.dpi(4f), ctx.dpi(4f)) })
@@ -847,5 +851,22 @@ class EmojiPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val pref
         }, LayoutParams(cell, cell))
         try { tonePopup?.dismiss(); pop.showAsDropDown(anchor, (anchor.width - pop.width) / 2, -anchor.height - pop.height); tonePopup = pop } catch (_: Exception) { return false }
         return true
+    }
+}
+
+/** Desenha o teclado no tamanho real de [virtualWidth] e encolhe tudo para caber: a prévia fica igual ao de verdade. */
+class ScaledBox(ctx: Context, private val virtualWidth: Int) : ViewGroup(ctx) {
+    private var k = 1f
+    override fun onMeasure(w: Int, h: Int) {
+        val width = MeasureSpec.getSize(w)
+        k = width / virtualWidth.toFloat()
+        val c = getChildAt(0)
+        c.measure(MeasureSpec.makeMeasureSpec(virtualWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        setMeasuredDimension(width, (c.measuredHeight * k).toInt())
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val c = getChildAt(0)
+        c.pivotX = 0f; c.pivotY = 0f; c.scaleX = k; c.scaleY = k
+        c.layout(0, 0, c.measuredWidth, c.measuredHeight)
     }
 }

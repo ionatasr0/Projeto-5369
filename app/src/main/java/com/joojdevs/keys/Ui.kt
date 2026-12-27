@@ -102,12 +102,15 @@ class KbTheme(preset: Preset, accentOverride: Int = 0, val photo: Bitmap? = null
         fun isNight(ctx: Context) =
             (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-        fun resolve(ctx: Context, prefs: Prefs, id: Int = prefs.theme): KbTheme {
+        fun isLandscape(ctx: Context) = ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+        fun resolve(ctx: Context, prefs: Prefs, id: Int = prefs.theme, land: Boolean = isLandscape(ctx)): KbTheme {
             val system = if (isNight(ctx)) Themes.dark else Themes.light
             if (id == Themes.PHOTO) {
                 val bmp = ThemePhoto.load(ctx, prefs.photoTs)
                 if (bmp != null) return KbTheme(
-                    if (prefs.photoDark) Themes.dark else Themes.light, prefs.accent, bmp, prefs.photoKeys, prefs.photoDim, prefs.photoPos)
+                    if (prefs.photoDark) Themes.dark else Themes.light, prefs.accent, bmp, prefs.photoKeys, prefs.photoDim,
+                    if (land) prefs.photoPosLand else prefs.photoPos)
             }
             return KbTheme(Themes.preset(id) ?: system, prefs.accent)
         }
@@ -152,7 +155,7 @@ object ThemePhoto {
 
     /** Fora da thread principal. Retorna false se não deu para ler a imagem. */
     fun import(ctx: Context, uri: Uri): Boolean = try {
-        val bmp = ImageDecoding.load(ctx, uri, 1440)
+        val bmp = ImageDecoding.load(ctx, uri, 2200)      // deitado a foto estica até a largura toda: menor que isso, borra
         if (bmp == null) false else {
             val tmp = File(ctx.filesDir, "theme_photo.tmp")
             tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }

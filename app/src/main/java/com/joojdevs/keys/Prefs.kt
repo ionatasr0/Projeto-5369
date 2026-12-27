@@ -39,6 +39,7 @@ class Prefs(ctx: Context) {
     var learn by BoolPref(sp, "learn", true)
     var autoCap by BoolPref(sp, "autoCap", true)
     var numberRow by BoolPref(sp, "numberRow", false)
+    var numberRowLand by BoolPref(sp, "numberRowLand", false)   // deitado
     var showGlobe by BoolPref(sp, "showGlobe", true)
     var gestureTyping by BoolPref(sp, "gestureTyping", true)
     var clipboardHistory by BoolPref(sp, "clipboardHistory", true)
@@ -56,6 +57,7 @@ class Prefs(ctx: Context) {
     var photoTs by LongPref(sp, "photoTs", 0L)
     var photoDim by IntPref(sp, "photoDim", 30)          // 0..80 %
     var photoPos by IntPref(sp, "photoPos", 50)          // 0 = topo da foto, 100 = base
+    var photoPosLand by IntPref(sp, "photoPosLand", 50)  // o mesmo, deitado
     var photoKeys by IntPref(sp, "photoKeys", 50)        // opacidade das teclas, 0..100 %
     var photoDark by BoolPref(sp, "photoDark", true)     // teclas escuras ou claras
 
@@ -86,7 +88,7 @@ class Prefs(ctx: Context) {
     var appliedClearClipboardTs by LongPref(sp, "appliedClearClipboardTs", 0L)
 
     /** Muda quando qualquer coisa do visual muda. */
-    fun themeSig(night: Boolean) = "$theme|$accent|$photoTs|$photoDim|$photoPos|$photoKeys|$photoDark|${theme == 0 && night}"
+    fun themeSig(night: Boolean, land: Boolean) = "${land && theme == Themes.PHOTO}|$photoPosLand|$theme|$accent|$photoTs|$photoDim|$photoPos|$photoKeys|$photoDark|${theme == 0 && night}"
 
     fun listen(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
     fun unlisten(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)
@@ -95,6 +97,6 @@ class Prefs(ctx: Context) {
         const val HEIGHT_MIN = 70
         const val HEIGHT_MAX = 150
         const val MARGIN_MAX = 30
-        val THEME_KEYS = setOf("theme", "accent", "photoTs", "photoDim", "photoPos", "photoKeys", "photoDark")
+        val THEME_KEYS = setOf("theme", "accent", "photoTs", "photoDim", "photoPos", "photoPosLand", "photoKeys", "photoDark")
     }
 }

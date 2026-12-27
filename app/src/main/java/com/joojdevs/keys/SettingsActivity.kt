@@ -174,8 +174,10 @@ class SettingsActivity : Activity() {
         val using = prefs.theme == Themes.PHOTO && prefs.photoTs != 0L
         if (prefs.photoTs != 0L && !using) { ph.addView(action("Usar minha foto", "Volta para a última que você escolheu") { prefs.theme = Themes.PHOTO; open("theme", true) }); ph.addView(divider()) }
         ph.addView(action(if (prefs.photoTs == 0L) "Escolher uma foto" else "Trocar a foto", if (prefs.photoTs == 0L) "Vira o fundo do teclado" else null) { pickPhoto() })
+        val where = { it: Int -> if (it < 34) "topo" else if (it > 66) "base" else "meio" }
         if (using) {
-            ph.addView(divider()); ph.addView(slider("Posição da foto", 0, 100, prefs.photoPos, { if (it < 34) "topo" else if (it > 66) "base" else "meio" }) { prefs.photoPos = it; refreshPreview() })
+            ph.addView(divider()); ph.addView(slider("Posição da foto, em pé", 0, 100, prefs.photoPos, where) { prefs.photoPos = it; refreshPreview(false) })
+            ph.addView(divider()); ph.addView(slider("Posição da foto, deitado", 0, 100, prefs.photoPosLand, where) { prefs.photoPosLand = it; refreshPreview(true) })
             ph.addView(divider()); ph.addView(slider(if (prefs.photoDark) "Escurecer a foto" else "Clarear a foto", 0, 80, prefs.photoDim) { prefs.photoDim = it; refreshPreview() })
             ph.addView(divider()); ph.addView(slider("Opacidade das teclas", 0, 100, prefs.photoKeys) { prefs.photoKeys = it; refreshPreview() })
             ph.addView(divider()); ph.addView(switch("Teclas escuras", "Desligue se a foto for bem clara", prefs.photoDark) { prefs.photoDark = it; open("theme", true) })
@@ -202,11 +204,11 @@ class SettingsActivity : Activity() {
         addPreview()
         title("Altura do teclado")
         val h = group()
-        h.addView(slider("Em pé", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, prefs.heightPct) { prefs.heightPct = it; refreshPreview() })
+        h.addView(slider("Em pé", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, prefs.heightPct) { prefs.heightPct = it; refreshPreview(false) })
         h.addView(divider())
-        h.addView(slider("Deitado", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, prefs.heightPctLand) { prefs.heightPctLand = it; refreshPreview() })
+        h.addView(slider("Deitado", Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX, prefs.heightPctLand) { prefs.heightPctLand = it; refreshPreview(true) })
         h.addView(divider())
-        h.addView(slider("Margem dos lados, deitado", 0, Prefs.MARGIN_MAX, prefs.marginLand, { if (it == 0) "sem margem" else "$it%" }) { prefs.marginLand = it; refreshPreview() })
+        h.addView(slider("Margem dos lados, deitado", 0, Prefs.MARGIN_MAX, prefs.marginLand, { if (it == 0) "sem margem" else "$it%" }) { prefs.marginLand = it; refreshPreview(true) })
         hint("Também dá para mudar direto no teclado: toque nos quadradinhos e depois na seta ↕.")
         title("Balão da letra")
         val b = group()
@@ -215,7 +217,9 @@ class SettingsActivity : Activity() {
         b.addView(slider("Tamanho do balão", 80, 140, prefs.balloonPct) { prefs.balloonPct = it })
         title("Teclas")
         val k = group()
-        k.addView(switch("Linha de números", "1 2 3… sempre em cima", prefs.numberRow) { prefs.numberRow = it; refreshPreview() })
+        k.addView(switch("Linha de números, em pé", "1 2 3… sempre em cima", prefs.numberRow) { prefs.numberRow = it; refreshPreview(false) })
+        k.addView(divider())
+        k.addView(switch("Linha de números, deitado", null, prefs.numberRowLand) { prefs.numberRowLand = it; refreshPreview(true) })
         k.addView(divider())
         k.addView(switch("Botão de idioma (globo)", "Desligado: segure o espaço para trocar", prefs.showGlobe) { prefs.showGlobe = it; refreshPreview() })
     }
@@ -346,32 +350,41 @@ class SettingsActivity : Activity() {
 
     private fun addPreview(tools: Boolean = false) {
         previewTools = tools
+        val turned = KbTheme.isLandscape(this)
+        previewLand = turned
         val f = FrameLayout(this).apply { clipToOutline = true; background = roundBg(card, dp(16f)) }
         preview = f
-        root.addView(f, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.setMargins(dpi(16f), dpi(4f), dpi(16f), dpi(4f)) })
+        root.addView(f, LinearLayout.LayoutParams(if (turned) resources.displayMetrics.widthPixels / 2 else ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .also { it.setMargins(dpi(16f), dpi(4f), dpi(16f), dpi(4f)); it.gravity = Gravity.CENTER_HORIZONTAL })
         refreshPreview()
     }
 
-    private fun refreshPreview() {
+    private var previewLand = false
+
+    /** [land] = mostrar o teclado como ele fica com o celular deitado (null = continua como está). */
+    private fun refreshPreview(land: Boolean? = null) {
         val f = preview ?: return
-        val t = KbTheme.resolve(this, prefs)
-        val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val inset = if (land) resources.displayMetrics.widthPixels * prefs.marginLand / 100f else 0f
+        if (land != null) previewLand = land
+        val lying = previewLand
+        val t = KbTheme.resolve(this, prefs, land = lying)
+        val dm = resources.displayMetrics
+        val width = if (lying) maxOf(dm.widthPixels, dm.heightPixels) else minOf(dm.widthPixels, dm.heightPixels)
+        val inset = if (lying) width * prefs.marginLand / 100f else 0f
         Layouts.showGlobe = prefs.showGlobe
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = t.backdrop() }
         box.addView(TopBar(this).apply {
-            theme = t; landscape = land; tools = TopBar.visible(prefs.hiddenTools); toolsMode = previewTools
+            theme = t; landscape = lying; tools = TopBar.visible(prefs.hiddenTools); toolsMode = previewTools
             sideInset = inset; setSlots(listOf(Slot("ficou"), Slot("lindo", bold = true), Slot("demais")))
         })
         box.addView(KeyboardView(this).apply {
-            theme = t; interactive = false; compact = true; sideInset = inset
-            rowHeightPx = dp(if (land) 26f else 40f) * (if (land) prefs.heightPctLand else prefs.heightPct) / 100f
+            theme = t; interactive = false; compact = lying; sideInset = inset
+            rowHeightPx = dp(if (lying) 34f else 52f) * (if (lying) prefs.heightPctLand else prefs.heightPct) / 100f
             spaceLabel = "Português"
-            setLayout(Layouts.build(Layer.LETTERS, prefs.numberRow || land, "pt"))
+            setLayout(Layouts.build(Layer.LETTERS, if (lying) prefs.numberRowLand else prefs.numberRow, "pt"))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
         f.removeAllViews()
-        f.addView(box)
+        f.addView(ScaledBox(this, width).apply { addView(box) })
     }
 
     // ------------------------------------------------------------------ estado do sistema

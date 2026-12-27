@@ -46,6 +46,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private var uiTheme = KbTheme(false)
     private var themeSig = ""
+    private fun sigNow() = prefs.themeSig(KbTheme.isNight(this), KbTheme.isLandscape(this))
     private var rootView: LinearLayout? = null
     private var heightStrip: HeightStrip? = null
     /** Mudou algo nos ajustes (no app ou no painel rápido): aplica na hora, sem precisar reabrir o teclado. */
@@ -55,12 +56,12 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
             in Prefs.THEME_KEYS -> { uiPost.removeCallbacks(rebuildTheme); uiPost.postDelayed(rebuildTheme, 60) }
             "heightPct", "heightPctLand", "marginLand", "hiddenTools", "keyPreview", "balloonPct", "spaceSwipe", "gestureTyping" -> applyPrefsToView()
             "haptic", "hapticPct", "keySound", "soundPct" -> feedback.load(prefs)
-            "numberRow", "showGlobe" -> { applyLayout(); fitPanel() }
+            "numberRow", "numberRowLand", "showGlobe" -> { applyLayout(); fitPanel() }
             "autocorrect", "suggestions", "learn" -> { classifyField(currentInputEditorInfo); refreshSuggestions() }
         }
     }
     private val uiPost = Handler(Looper.getMainLooper())
-    private val rebuildTheme = Runnable { if (isInputViewShown && prefs.themeSig(KbTheme.isNight(this)) != themeSig) reloadTheme() }
+    private val rebuildTheme = Runnable { if (isInputViewShown && sigNow() != themeSig) reloadTheme() }
     private var kb: KeyboardView? = null
     private var top: TopBar? = null
     private var content: FrameLayout? = null
@@ -120,7 +121,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     override fun onCreateInputView(): View {
         uiTheme = KbTheme.resolve(this, prefs)
-        themeSig = prefs.themeSig(KbTheme.isNight(this))
+        themeSig = sigNow()
         heightStrip = null
         panels.clear(); panel = null; panelKind = -1
         val t = TopBar(this)
@@ -189,6 +190,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         panels.clear()            // as colunas dos painéis dependem da orientação
         applyPrefsToView()
         applyLayout()
+        uiPost.removeCallbacks(rebuildTheme); uiPost.post(rebuildTheme)    // a foto é recortada de outro jeito
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -224,7 +226,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        if (prefs.themeSig(KbTheme.isNight(this)) != themeSig) setInputView(onCreateInputView())
+        if (sigNow() != themeSig) setInputView(onCreateInputView())
         lang = prefs.language
         predictor.setLanguage(lang)
         closePanel(true)
@@ -279,7 +281,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val k = kb ?: return
         Layouts.showGlobe = prefs.showGlobe
         k.globeOnSpace = !prefs.showGlobe
-        val numbers = prefs.numberRow || landscape
+        val numbers = if (landscape) prefs.numberRowLand else prefs.numberRow
         k.setLayout(Layouts.build(layer, numbers, lang), "$layer|$numbers|$lang|${prefs.showGlobe}")
         k.shiftState = if (layer == Layer.LETTERS) shift else 0
         k.spaceLabel = if (lang == "pt") "Português" else "English"
