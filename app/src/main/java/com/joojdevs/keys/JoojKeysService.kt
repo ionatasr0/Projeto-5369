@@ -253,6 +253,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        kb?.cancelTouches()
         kb?.dismissPopups()
         super.onFinishInputView(finishingInput)
     }
@@ -278,7 +279,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         val k = kb ?: return
         Layouts.showGlobe = prefs.showGlobe
         k.globeOnSpace = !prefs.showGlobe
-        k.setLayout(Layouts.build(layer, prefs.numberRow || landscape, lang))
+        val numbers = prefs.numberRow || landscape
+        k.setLayout(Layouts.build(layer, numbers, lang), "$layer|$numbers|$lang|${prefs.showGlobe}")
         k.shiftState = if (layer == Layer.LETTERS) shift else 0
         k.spaceLabel = if (lang == "pt") "Português" else "English"
     }
@@ -685,6 +687,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
             }
         }
         panel?.let { it.onHide(); frame.removeView(it) }
+        k.cancelTouches()
         k.dismissPopups()
         k.visibility = View.INVISIBLE
         frame.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, panelHeight()))

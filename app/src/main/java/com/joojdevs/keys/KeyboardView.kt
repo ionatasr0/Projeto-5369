@@ -136,10 +136,13 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     // ------------------------------------------------------------------ layout
 
-    fun setLayout(newRows: List<List<Key>>) {
-        clearBalloons()
-        dismissAlt()
-        ptrs.clear()
+    private var layoutId = ""
+
+    /** Troca as teclas. Com o mesmo [id] não faz nada: o app pode reiniciar o campo com o dedo ainda na tecla. */
+    fun setLayout(newRows: List<List<Key>>, id: String = "") {
+        if (id.isNotEmpty() && id == layoutId) return
+        layoutId = id
+        cancelTouches()
         rows = newRows
         krows = Array(rows.size) { r -> Array(rows[r].size) { c -> KR(rows[r][c], r) } }
         requestLayout()
@@ -292,6 +295,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         if (!interactive) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN && ptrs.size() > 0) cancelTouches()   // primeiro dedo: não pode ter sobrado nenhum
                 val i = e.actionIndex
                 down(e.getPointerId(i), e.getX(i), e.getY(i))
             }
@@ -321,6 +325,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         p.kr = kr; p.downX = x; p.downY = y; p.lastX = x
         p.canGesture = gestureTyping && ptrs.size() == 0 && kr.key.isChar && kr.key.label.length == 1 && kr.key.label[0] in 'a'..'z'
         if (p.canGesture) p.addPt(x, y)
+        ptrs.get(id)?.let { stopTimers(it) }
         ptrs.put(id, p)
         invalidateKey(kr)
         feedback?.key()
@@ -328,7 +333,14 @@ class KeyboardView(ctx: Context) : View(ctx) {
             K.DELETE -> {
                 listener?.onKeyCode(K.DELETE)
                 val r = object : Runnable {
-                    override fun run() { listener?.onKeyCode(K.DELETE); feedback?.key(); handler.postDelayed(this, 45) }
+                    var n = 0
+                    override fun run() {
+                        // só continua enquanto este dedo estiver mesmo na tecla
+                        if (ptrs.get(id) !== p || !isShown) return
+                        listener?.onKeyCode(K.DELETE)
+                        if (n++ % 3 == 0) feedback?.key()      // senão vira um zumbido só
+                        if (ptrs.get(id) === p) handler.postDelayed(this, 45)
+                    }
                 }
                 p.repeatR = r
                 handler.postDelayed(r, 380)
@@ -402,8 +414,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun up(id: Int, x: Float, y: Float) {
         val p = ptrs.get(id) ?: return
         ptrs.remove(id)
-        p.longR?.let { handler.removeCallbacks(it) }
-        p.repeatR?.let { handler.removeCallbacks(it) }
+        stopTimers(p)
         if (p.gesture) {
             invalidate()
             p.addPt(x, y)
@@ -443,15 +454,31 @@ class KeyboardView(ctx: Context) : View(ctx) {
         if (preview) listener?.onGesturePreview(xs, ys, centers) else listener?.onGesture(xs, ys, centers)
     }
 
-    private fun cancelAll() {
-        for (i in 0 until ptrs.size()) {
-            val p = ptrs.valueAt(i)
-            p.longR?.let { handler.removeCallbacks(it) }
-            p.repeatR?.let { handler.removeCallbacks(it) }
-        }
+    /** Único jeito de esquecer um dedo: sempre desliga junto o repetidor do apagar e o toque longo. */
+    private fun stopTimers(p: Ptr) {
+        p.longR?.let { handler.removeCallbacks(it) }
+        p.repeatR?.let { handler.removeCallbacks(it) }
+        p.longR = null; p.repeatR = null
+    }
+
+    fun cancelTouches() {
+        for (i in 0 until ptrs.size()) stopTimers(ptrs.valueAt(i))
         ptrs.clear()
-        dismissPopups()
+        clearBalloons()
+        dismissAlt()
         invalidate()
+    }
+
+    private fun cancelAll() { cancelTouches(); dismissPopups() }
+
+    override fun onVisibilityChanged(v: View, visibility: Int) {
+        super.onVisibilityChanged(v, visibility)
+        if (visibility != VISIBLE) cancelTouches()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) cancelTouches()
     }
 
     // ------------------------------------------------------------------ balão estilo Apple

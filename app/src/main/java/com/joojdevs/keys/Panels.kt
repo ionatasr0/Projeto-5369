@@ -57,7 +57,10 @@ fun View.setRepeatAction(action: () -> Unit) {
             MotionEvent.ACTION_DOWN -> {
                 v.isPressed = true
                 action()
-                val r = object : Runnable { override fun run() { action(); uiHandler.postDelayed(this, 55) } }
+                val r = object : Runnable { override fun run() {
+                    if (!v.isPressed || !v.isShown) return       // painel fechou com o dedo na tecla
+                    action(); uiHandler.postDelayed(this, 55)
+                } }
                 repeater = r
                 uiHandler.postDelayed(r, 380)
             }
