@@ -108,18 +108,21 @@ class KeyboardView(ctx: Context) : View(ctx) {
     var globeOnSpace = false
     private var altGen = 0
     private val balloonCache = HashMap<String, android.graphics.Bitmap>()
-    private inner class BSlot(val view: BalloonView, val popup: PopupWindow) {
-        var owner: Ptr? = null
-        var gen = 0
-        var used = 0L
+    private class Balloon(val owner: Ptr, val bmp: android.graphics.Bitmap, val x: Float, val y: Float, val shownAt: Long) {
+        var expire: Runnable? = null
     }
-    private val bslots = ArrayList<BSlot>(4)
-    private var useCounter = 0L
+    private val balloons = ArrayList<Balloon>(4)
+    private var overlay: PopupWindow? = null
+    private var overlayView: BalloonLayer? = null
+    private var overlayHeadroom = 0
     private val trail = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val trailPath = Path()
     private var letterPitch = 1f
+    private var overlayX = 0
+    private var overlayY = 0
+    private val MIN_BALLOON_MS = 70L
     private var altPopup: PopupWindow? = null
     private var altView: AltBar? = null
     private val loc = IntArray(2)
@@ -127,7 +130,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
     // ------------------------------------------------------------------ layout
 
     fun setLayout(newRows: List<List<Key>>) {
-        dismissPopups()
+        clearBalloons()
+        dismissAlt()
         ptrs.clear()
         rows = newRows
         krows = Array(rows.size) { r -> Array(rows[r].size) { c -> KR(rows[r][c], r) } }
@@ -429,9 +433,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
 
     // ------------------------------------------------------------------ balão estilo Apple
 
-    private inner class BalloonView(c: Context) : View(c) {
-        var bmp: android.graphics.Bitmap? = null
-        override fun onDraw(c: Canvas) { bmp?.let { c.drawBitmap(it, 0f, 0f, null) } }
+    /** Janela única e transparente por cima do teclado; os balões são só desenhados nela. */
+    private inner class BalloonLayer(c: Context) : View(c) {
+        override fun onDraw(c: Canvas) {
+            for (i in balloons.indices) { val b = balloons[i]; c.drawBitmap(b.bmp, b.x, b.y, null) }
+        }
     }
 
     private fun renderBalloon(path: Path, label: String, textX: Float, textY: Float, pw: Int, ph: Int, pad: Float): android.graphics.Bitmap {
@@ -480,9 +486,6 @@ class KeyboardView(ctx: Context) : View(ctx) {
         path.lineTo(kl, kb - rk)
         path.quadTo(kl, kb, kl + rk, kb)
         path.close()
-        getLocationInWindow(loc)
-        val px = (loc[0] + kr.l - extL - pad).toInt()
-        val py = (loc[1] + kr.t - bh - pad).toInt()
         val pw = (w + 2 * pad).toInt()
         val ph = (h + 2 * pad).toInt()
         val lbl = shifted(kr.key.label)
@@ -493,65 +496,72 @@ class KeyboardView(ctx: Context) : View(ctx) {
             bm = renderBalloon(path, lbl, kl + keyW / 2, bh * 0.5f + ctxDp(12f), pw, ph, pad)
             balloonCache[ck] = bm
         }
-        val slot = slotFor(p)
-        slot.used = ++useCounter
-        val bv = slot.view
-        val popup = slot.popup
-        if (bv.bmp !== bm) { bv.bmp = bm; bv.invalidate() }
+        // cabe o balão da fileira de cima, que sai para fora do teclado
+        val headroom = (bh + pad + ctxDp(4f)).toInt()
+        val layer = ensureOverlay(headroom) ?: return
+        removeBalloon(p)
+        val x = kr.l - extL - pad
+        val y = overlayHeadroom + kr.t - bh - pad
+        // um balão antigo ainda sumindo na mesma tecla sai na hora
+        balloons.removeAll { old -> (old.x == x && old.y == y).also { if (it) old.expire?.let { r -> handler.removeCallbacks(r) } } }
+        balloons.add(Balloon(p, bm, x, y, android.os.SystemClock.uptimeMillis()))
+        layer.invalidate()
+    }
+
+    private fun ensureOverlay(headroom: Int): BalloonLayer? {
+        val layer = overlayView ?: BalloonLayer(context).also { overlayView = it }
+        val win = overlay ?: PopupWindow(layer, 1, 1, false).apply {
+            isTouchable = false
+            isClippingEnabled = false
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            animationStyle = 0
+        }.also { overlay = it }
+        getLocationInWindow(loc)
+        val px = loc[0]
+        val py = loc[1] - headroom
+        val pw = width
+        val ph = height + headroom
+        overlayHeadroom = headroom
         try {
-            if (popup.isShowing && slot.owner === p) {
-                popup.update(px, py, pw, ph)            // mesmo dedo deslizou para a tecla vizinha
-            } else {
-                slot.gen++
-                bv.animate().cancel()
-                if (popup.isShowing) popup.update(px, py, pw, ph)
-                else { popup.width = pw; popup.height = ph; popup.showAtLocation(this, Gravity.NO_GRAVITY, px, py) }
-                bv.alpha = 0.35f
-                bv.animate().alpha(1f).setDuration(40).start()
+            if (!win.isShowing) {
+                win.width = pw; win.height = ph
+                win.showAtLocation(this, Gravity.NO_GRAVITY, px, py)
+            } else if (win.width != pw || win.height != ph || overlayX != px || overlayY != py) {
+                win.update(px, py, pw, ph)          // só quando o teclado muda de tamanho ou lugar
             }
-        } catch (_: Exception) { }
-        slot.owner = p
+        } catch (_: Exception) { return null }
+        overlayX = px; overlayY = py
+        return layer
     }
 
-    /**
-     * Um balão por dedo: com dois polegares digitando rápido cada tecla ganha o seu próprio,
-     * em vez de um único balão pulando de um lado para o outro do teclado.
-     */
-    private fun slotFor(p: Ptr): BSlot {
-        bslots.firstOrNull { it.owner === p }?.let { return it }
-        bslots.firstOrNull { it.owner == null && !it.popup.isShowing }?.let { return it }
-        if (bslots.size < 4) {
-            val v = BalloonView(context)
-            val pop = PopupWindow(v, 1, 1, false).apply {
-                isTouchable = false
-                isClippingEnabled = false
-                inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-                animationStyle = 0                   // sem animação de janela do sistema (ela é que "arrastava" o balão)
-            }
-            return BSlot(v, pop).also { bslots += it }
+    private fun removeBalloon(p: Ptr) {
+        val it = balloons.iterator()
+        while (it.hasNext()) {
+            val b = it.next()
+            if (b.owner === p) { b.expire?.let { r -> handler.removeCallbacks(r) }; it.remove() }
         }
-        val free = bslots.filter { it.owner == null }
-        return (if (free.isNotEmpty()) free else bslots).minByOrNull { it.used }!!
+        overlayView?.invalidate()
     }
 
-    private fun dismissPreviewFor(p: Ptr, animated: Boolean) {
-        val s = bslots.firstOrNull { it.owner === p } ?: return
-        s.owner = null
-        val g = ++s.gen
-        val v = s.view
-        v.animate().cancel()
-        if (animated && s.popup.isShowing) {
-            v.animate().alpha(0f).setDuration(60).withEndAction {
-                if (g == s.gen && s.owner == null) try { s.popup.dismiss() } catch (_: Exception) { }
-            }.start()
-        } else try { s.popup.dismiss() } catch (_: Exception) { }
+    /** Ao soltar: o balão some na hora, mas fica visível pelo menos [MIN_BALLOON_MS] em toques rápidos. */
+    private fun dismissPreviewFor(p: Ptr, linger: Boolean) {
+        val b = balloons.firstOrNull { it.owner === p } ?: return
+        val left = MIN_BALLOON_MS - (android.os.SystemClock.uptimeMillis() - b.shownAt)
+        if (!linger || left <= 0) { removeBalloon(p); return }
+        val r = Runnable { balloons.remove(b); overlayView?.invalidate() }
+        b.expire = r
+        handler.postDelayed(r, left)
+    }
+
+    private fun clearBalloons() {
+        for (b in balloons) b.expire?.let { handler.removeCallbacks(it) }
+        balloons.clear()
+        overlayView?.invalidate()
     }
 
     private fun dismissPreview() {
-        for (s in bslots) {
-            s.owner = null; s.gen++; s.view.animate().cancel()
-            try { s.popup.dismiss() } catch (_: Exception) { }
-        }
+        clearBalloons()
+        try { overlay?.dismiss() } catch (_: Exception) { }
     }
 
     // ------------------------------------------------------------------ variações (acentos)
