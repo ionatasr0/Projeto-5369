@@ -14,6 +14,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Preparar a chave de assinatura
+        env:
+          CHAVE: ${{ secrets.JOOJKEYS_CHAVE }}
+        run: |
+          if [ -z "$CHAVE" ]; then echo "::warning::Segredo JOOJKEYS_CHAVE ausente: APK com assinatura temporaria"; exit 0; fi
+          CHAVE=$(printf '%s' "$CHAVE" | tr -d ' \r\n')
+          SENHA="${CHAVE%%:*}"
+          echo "::add-mask::$SENHA"
+          printf '%s' "${CHAVE#*:}" | base64 -d > "$RUNNER_TEMP/chave.p12"
+          keytool -list -keystore "$RUNNER_TEMP/chave.p12" -storepass "$SENHA" -alias joojkeys > /dev/null
+          echo "JOOJKEYS_KEYSTORE=$RUNNER_TEMP/chave.p12" >> "$GITHUB_ENV"
+          echo "JOOJKEYS_SENHA=$SENHA" >> "$GITHUB_ENV"
+          echo "Assinando com a chave fixa"
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4

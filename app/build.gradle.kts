@@ -15,8 +15,22 @@ android {
         versionName = "0.2.0"
     }
 
+    // Chave fixa, vinda do segredo JOOJKEYS_CHAVE do GitHub (nunca fica no repositório).
+    // Sem ela, usa a chave de debug da máquina e tudo continua compilando.
+    val chave = System.getenv("JOOJKEYS_KEYSTORE")?.takeIf { it.isNotEmpty() }
+    signingConfigs {
+        if (chave != null) create("fixa") {
+            storeFile = file(chave)
+            storeType = "PKCS12"
+            storePassword = System.getenv("JOOJKEYS_SENHA")
+            keyAlias = "joojkeys"
+            keyPassword = System.getenv("JOOJKEYS_SENHA")
+        }
+    }
+
     buildTypes {
         debug {
+            if (chave != null) signingConfig = signingConfigs.getByName("fixa")
             // Continua assinado com a chave de debug, mas o Android otimiza o código:
             // apps "debuggable" rodam bem mais devagar, e num teclado isso vira atraso.
             isDebuggable = false
