@@ -28,6 +28,13 @@ object Icons {
     const val PIN_ON = 19
     const val TRASH = 20
     const val EMOJI = 21
+    const val HEIGHT = 22
+    const val PALETTE = 23
+    const val IMAGE = 24
+    const val KEYBOARD = 25
+    const val LOCK = 26
+    const val INFO = 27
+    const val SWIPE = 28
 
     private val path = Path()
     private val rect = RectF()
@@ -157,6 +164,50 @@ object Icons {
                 rect.set(-0.24f, -0.18f, 0.24f, 0.26f); c.drawArc(rect, 25f, 130f, false, p)
                 p.style = Paint.Style.FILL
                 c.drawCircle(-0.15f, -0.12f, 0.045f, p); c.drawCircle(0.15f, -0.12f, 0.045f, p)
+            }
+            HEIGHT -> {
+                p.style = Paint.Style.STROKE
+                c.drawLine(0f, -0.42f, 0f, 0.42f, p)
+                path.reset(); path.moveTo(-0.2f, -0.24f); path.lineTo(0f, -0.44f); path.lineTo(0.2f, -0.24f); c.drawPath(path, p)
+                path.reset(); path.moveTo(-0.2f, 0.24f); path.lineTo(0f, 0.44f); path.lineTo(0.2f, 0.24f); c.drawPath(path, p)
+            }
+            PALETTE -> {
+                p.style = Paint.Style.STROKE
+                c.drawCircle(0f, 0f, 0.44f, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(-0.2f, -0.06f, 0.07f, p); c.drawCircle(0f, -0.22f, 0.07f, p); c.drawCircle(0.2f, -0.06f, 0.07f, p); c.drawCircle(0.1f, 0.2f, 0.11f, p)
+            }
+            IMAGE -> {
+                p.style = Paint.Style.STROKE
+                rect.set(-0.44f, -0.36f, 0.44f, 0.36f); c.drawRoundRect(rect, 0.1f, 0.1f, p)
+                path.reset(); path.moveTo(-0.42f, 0.22f); path.lineTo(-0.12f, -0.06f); path.lineTo(0.1f, 0.14f); path.lineTo(0.22f, 0.04f); path.lineTo(0.42f, 0.22f)
+                c.drawPath(path, p)
+                p.style = Paint.Style.FILL; c.drawCircle(0.2f, -0.16f, 0.07f, p)
+            }
+            KEYBOARD -> {
+                p.style = Paint.Style.STROKE
+                rect.set(-0.48f, -0.32f, 0.48f, 0.32f); c.drawRoundRect(rect, 0.1f, 0.1f, p)
+                c.drawLine(-0.18f, 0.14f, 0.18f, 0.14f, p)
+                p.style = Paint.Style.FILL
+                for (i in -1..1) c.drawCircle(i * 0.24f, -0.1f, 0.055f, p)
+            }
+            LOCK -> {
+                p.style = Paint.Style.STROKE
+                rect.set(-0.32f, -0.06f, 0.32f, 0.44f); c.drawRoundRect(rect, 0.08f, 0.08f, p)
+                rect.set(-0.2f, -0.44f, 0.2f, 0.04f); c.drawArc(rect, 180f, 180f, false, p)
+                c.drawLine(-0.2f, -0.2f, -0.2f, -0.06f, p); c.drawLine(0.2f, -0.2f, 0.2f, -0.06f, p)
+            }
+            INFO -> {
+                p.style = Paint.Style.STROKE
+                c.drawCircle(0f, 0f, 0.44f, p)
+                c.drawLine(0f, -0.02f, 0f, 0.22f, p)
+                p.style = Paint.Style.FILL; c.drawCircle(0f, -0.2f, 0.06f, p)
+            }
+            SWIPE -> {
+                p.style = Paint.Style.STROKE
+                path.reset(); path.moveTo(-0.42f, 0.22f); path.cubicTo(-0.24f, -0.5f, 0f, -0.36f, 0f, 0f); path.cubicTo(0f, 0.36f, 0.24f, 0.4f, 0.42f, -0.24f)
+                c.drawPath(path, p)
+                p.style = Paint.Style.FILL; c.drawCircle(0.42f, -0.24f, 0.09f, p)
             }
             TRASH -> {
                 p.style = Paint.Style.STROKE

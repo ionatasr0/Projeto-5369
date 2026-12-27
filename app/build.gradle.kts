@@ -11,11 +11,16 @@ android {
         applicationId = "com.joojdevs.keys"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
+        debug {
+            // Continua assinado com a chave de debug, mas o Android otimiza o código:
+            // apps "debuggable" rodam bem mais devagar, e num teclado isso vira atraso.
+            isDebuggable = false
+        }
         release {
             isMinifyEnabled = false
         }
@@ -30,6 +35,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")   // FileProvider (enviar imagens)
     // Tradução offline no aparelho (modelos baixados uma vez)
     implementation("com.google.mlkit:translate:17.0.3")
 }

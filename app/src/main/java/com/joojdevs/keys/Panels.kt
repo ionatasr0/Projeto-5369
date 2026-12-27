@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -16,9 +17,16 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputConnection
+import android.widget.AbsListView
+import android.widget.BaseAdapter
 import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
@@ -31,6 +39,11 @@ interface PanelHost {
     fun commit(text: String)
     fun sendKey(code: Int, meta: Int = 0)
     fun closePanel()
+    /** Põe a imagem na conversa (ou copia, se o app não aceitar imagem vinda do teclado). */
+    fun sendImage(uri: Uri, mime: String)
+    fun openHeight()
+    fun openSettings(page: String? = null)
+    fun askPhotoAccess()
 }
 
 private val uiHandler = Handler(Looper.getMainLooper())
@@ -59,11 +72,11 @@ fun View.setRepeatAction(action: () -> Unit) {
 }
 
 /** Ícone clicável. */
-class IconButton(ctx: Context, var kind: Int, var tint: Int) : View(ctx) {
+class IconButton(ctx: Context, var kind: Int, var tint: Int, private val size: Float = 20f) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun onDraw(c: Canvas) {
         p.color = tint
-        Icons.draw(c, kind, width / 2f, height / 2f, context.dp(20f), p)
+        Icons.draw(c, kind, width / 2f, height / 2f, context.dp(size), p)
     }
 }
 
@@ -80,7 +93,7 @@ fun makeChip(ctx: Context, theme: KbTheme, text: String, accent: Boolean = false
 
 fun TextView.applyChipStyle(theme: KbTheme, accent: Boolean) {
     setTextColor(if (accent) theme.onAccent else theme.text)
-    setPressable(if (accent) theme.accent else theme.key, if (accent) theme.accent and 0xCCFFFFFF.toInt() else theme.keyPressed, context.dp(10f))
+    setPressable(if (accent) theme.accent else theme.card, if (accent) theme.accent and 0xCCFFFFFF.toInt() else theme.cardPressed, context.dp(10f))
 }
 
 /** Base dos painéis: cabeçalho com título e botão ABC para voltar às teclas. */
@@ -90,7 +103,8 @@ abstract class Panel(ctx: Context, protected val theme: KbTheme, protected val h
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(theme.bg)
+        setBackgroundColor(theme.panelBg)
+        isClickable = true
         val header = LinearLayout(ctx).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         header.addView(TextView(ctx).apply {
             text = title; setTextColor(theme.hint); textSize = 14f; typeface = Typeface.DEFAULT_BOLD
@@ -109,49 +123,222 @@ abstract class Panel(ctx: Context, protected val theme: KbTheme, protected val h
 
 // ====================================================================== Área de transferência
 
-class ClipboardPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val store: ClipboardStore, private val enabled: () -> Boolean) :
-    Panel(ctx, theme, host, "Área de transferência") {
+class ClipboardPanel(
+    ctx: Context, theme: KbTheme, host: PanelHost, private val store: ClipboardStore, private val prefs: Prefs,
+) : Panel(ctx, theme, host, "Área de transferência") {
 
-    private val list = LinearLayout(ctx).apply { orientation = VERTICAL; setPadding(ctx.dpi(8f), ctx.dpi(2f), ctx.dpi(8f), ctx.dpi(8f)) }
+    private enum class Filter(val label: String) { ALL("Tudo"), SHOTS("Capturas"), TEXT("Textos"), LINKS("Links"), IMAGES("Imagens"), PINNED("Fixados") }
+
+    private var filter = Filter.ALL
+    private var shots: List<Screenshots.Shot> = emptyList()
+    private val landscape = ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    private val cols = if (landscape) 4 else 2
+    private val tabs = LinearLayout(ctx).apply { orientation = HORIZONTAL; setPadding(ctx.dpi(6f), 0, ctx.dpi(6f), 0) }
+    private val list = LinearLayout(ctx).apply { orientation = VERTICAL; setPadding(ctx.dpi(6f), 0, ctx.dpi(6f), ctx.dpi(8f)) }
+    private val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(list) }
+    private val clear = makeChip(ctx, theme, "Limpar")
+    private val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale("pt", "BR"))
+    private val dayFmt = java.text.SimpleDateFormat("d 'de' MMM", java.util.Locale("pt", "BR"))
+    private var confirming = false
+    private val unconfirm = Runnable { setConfirming(false) }
 
     init {
-        val clear = makeChip(ctx, theme, "Limpar").apply { setOnClickListener { store.clearUnpinned(); rebuild() } }
-        headerExtra.addView(clear, LayoutParams(ctx.dpi(64f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
-        val sv = ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(list) }
-        body.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        clear.setOnClickListener {
+            if (!confirming) { setConfirming(true); uiHandler.postDelayed(unconfirm, 3000) }
+            else { uiHandler.removeCallbacks(unconfirm); setConfirming(false); store.clearUnpinned(); rebuild() }
+        }
+        headerExtra.addView(clear, LayoutParams(ctx.dpi(104f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
+        val col = LinearLayout(ctx).apply { orientation = VERTICAL }
+        val hs = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }
+        col.addView(hs, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dpi(38f)))
+        col.addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        body.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
-    override fun onShow() = rebuild()
+    private fun setConfirming(on: Boolean) { confirming = on; clear.text = if (on) "Apagar tudo?" else "Limpar"; clear.applyChipStyle(theme, on) }
+
+    override fun onShow() {
+        filter = Filter.ALL
+        setConfirming(false)
+        store.onChange = { rebuild() }
+        rebuild()
+        scroll.scrollTo(0, 0)
+        if (prefs.screenshots && Screenshots.access(context) != Screenshots.Access.NONE)
+            Screenshots.loadAsync(context, 24) { shots = it; if (isAttachedToWindow) rebuild() }
+        else shots = emptyList()
+    }
+
+    override fun onHide() { store.onChange = null; uiHandler.removeCallbacks(unconfirm) }
 
     private fun rebuild() {
-        list.removeAllViews()
         val ctx = context
-        if (!enabled()) { list.addView(note("O histórico está desligado nos ajustes do teclado.")); return }
-        val items = store.sorted()
-        if (items.isEmpty()) { list.addView(note("Nada copiado ainda. Copie um texto e ele aparece aqui.")); return }
-        for (item in items) {
-            val row = LinearLayout(ctx).apply {
-                orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPressable(theme.card, theme.cardPressed, ctx.dp(10f))
-                setOnClickListener { host.commit(item.text); host.closePanel() }
+        tabs.removeAllViews()
+        for (f in Filter.values()) {
+            if (f == Filter.SHOTS && !prefs.screenshots) continue
+            val t = makeChip(ctx, theme, f.label, f == filter).apply {
+                textSize = 13f; setPadding(ctx.dpi(14f), 0, ctx.dpi(14f), 0)
+                setOnClickListener { filter = f; rebuild(); scroll.scrollTo(0, 0) }
             }
-            row.addView(TextView(ctx).apply {
-                text = item.text; setTextColor(theme.text); textSize = 15f; maxLines = 3; ellipsize = TextUtils.TruncateAt.END
-                setPadding(ctx.dpi(12f), ctx.dpi(8f), ctx.dpi(4f), ctx.dpi(8f))
-            }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val pin = IconButton(ctx, if (item.pinned) Icons.PIN_ON else Icons.PIN, if (item.pinned) theme.accent else theme.hint)
-            pin.setOnClickListener { _ -> store.togglePin(item); rebuild() }
-            row.addView(pin, LayoutParams(ctx.dpi(40f), ctx.dpi(40f)))
-            val del = IconButton(ctx, Icons.TRASH, theme.hint)
-            del.setOnClickListener { _ -> store.remove(item); rebuild() }
-            row.addView(del, LayoutParams(ctx.dpi(40f), ctx.dpi(40f)))
-            list.addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { lp -> lp.bottomMargin = ctx.dpi(6f) })
+            tabs.addView(t, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
+        }
+        list.removeAllViews()
+        if (filter == Filter.SHOTS) { showShots(); return }
+        if (!prefs.clipboardHistory) {
+            if (filter == Filter.ALL && prefs.screenshots) shotStrip()
+            note("O histórico está desligado.", "Ligar nos ajustes") { host.openSettings("clip") }
+            return
+        }
+        val all = store.items
+        when (filter) {
+            Filter.ALL -> {
+                if (prefs.screenshots) shotStrip()
+                section("Fixados", all.filter { it.pinned })
+                byDay(all.filter { !it.pinned })
+                if (all.isEmpty()) note("Nada copiado ainda. O que você copiar aparece aqui.")
+            }
+            Filter.PINNED -> { val l = all.filter { it.pinned }; cards(l); if (l.isEmpty()) note("Toque no alfinete de um item para ele nunca sair daqui.") }
+            else -> {
+                val l = all.filter { when (filter) { Filter.LINKS -> it.isLink; Filter.IMAGES -> it.isImage; else -> !it.isImage && !it.isLink } }
+                byDay(l)
+                if (l.isEmpty()) note(when (filter) { Filter.LINKS -> "Nenhum link copiado."; Filter.IMAGES -> "Nenhuma imagem copiada."; else -> "Nenhum texto copiado." })
+            }
         }
     }
 
-    private fun note(s: String) = TextView(context).apply {
-        text = s; setTextColor(theme.hint); textSize = 14f; gravity = Gravity.CENTER
-        setPadding(context.dpi(16f), context.dpi(40f), context.dpi(16f), 0)
+    private fun startOfDay(back: Int) = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        add(java.util.Calendar.DAY_OF_YEAR, -back)
+    }.timeInMillis
+
+    private fun byDay(items: List<ClipboardStore.Item>) {
+        val today = startOfDay(0); val yesterday = startOfDay(1)
+        section("Hoje", items.filter { it.time >= today })
+        section("Ontem", items.filter { it.time in yesterday until today })
+        section("Mais antigos", items.filter { it.time < yesterday })
+    }
+
+    private fun title(s: String) {
+        list.addView(TextView(context).apply {
+            text = s; setTextColor(theme.hint); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(context.dpi(6f), context.dpi(8f), 0, context.dpi(2f))
+        })
+    }
+
+    private fun section(name: String, items: List<ClipboardStore.Item>) { if (items.isNotEmpty()) { title(name); cards(items) } }
+
+    /** Cartões em colunas; cada um vai para a coluna mais curta, para não sobrar buraco. */
+    private fun cards(items: List<ClipboardStore.Item>) {
+        val ctx = context
+        val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+        val columns = List(cols) { LinearLayout(ctx).apply { orientation = VERTICAL } }
+        for (c in columns) row.addView(c, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val fill = IntArray(cols)
+        for (item in items) {
+            val i = fill.indices.minByOrNull { fill[it] }!!
+            fill[i] += if (item.isImage) 7 else 3 + (item.text.length / 22 + item.text.count { it == '\n' }).coerceAtMost(3)
+            columns[i].addView(card(item), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
+        }
+        list.addView(row)
+    }
+
+    private fun card(item: ClipboardStore.Item): View {
+        val ctx = context
+        val box = LinearLayout(ctx).apply {
+            orientation = VERTICAL
+            setPressable(theme.card, theme.cardPressed, ctx.dp(12f))
+            setOnClickListener {
+                if (item.isImage) host.sendImage(Uri.fromFile(store.fileOf(item)), item.mime) else host.commit(item.text)
+                host.closePanel()
+            }
+        }
+        if (item.isImage) box.addView(thumb(Uri.fromFile(store.fileOf(item))), LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dpi(96f)).also { it.setMargins(ctx.dpi(6f), ctx.dpi(6f), ctx.dpi(6f), 0) })
+        else box.addView(TextView(ctx).apply {
+            text = item.text.take(400); setTextColor(if (item.isLink) theme.accent else theme.text); textSize = 14f; maxLines = 4; ellipsize = TextUtils.TruncateAt.END
+            setPadding(ctx.dpi(12f), ctx.dpi(10f), ctx.dpi(10f), 0)
+        })
+        val foot = LinearLayout(ctx).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        foot.addView(TextView(ctx).apply { text = timeOf(item.time); setTextColor(theme.hint); textSize = 11f; setPadding(ctx.dpi(12f), 0, 0, 0) }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val pin = IconButton(ctx, if (item.pinned) Icons.PIN_ON else Icons.PIN, if (item.pinned) theme.accent else theme.hint, 16f)
+        pin.contentDescription = if (item.pinned) "Desafixar" else "Fixar"
+        pin.setOnClickListener { store.togglePin(item); rebuild() }
+        foot.addView(pin, LayoutParams(ctx.dpi(38f), ctx.dpi(36f)))
+        val del = IconButton(ctx, Icons.TRASH, theme.hint, 16f)
+        del.contentDescription = "Apagar"
+        del.setOnClickListener { store.remove(item); rebuild() }
+        foot.addView(del, LayoutParams(ctx.dpi(38f), ctx.dpi(36f)))
+        box.addView(foot)
+        return box
+    }
+
+    private fun timeOf(t: Long): String {
+        val min = (System.currentTimeMillis() - t) / 60000
+        return when {
+            min < 1 -> "agora"
+            min < 60 -> "há $min min"
+            t >= startOfDay(1) -> timeFmt.format(java.util.Date(t))
+            else -> dayFmt.format(java.util.Date(t))
+        }
+    }
+
+    private fun thumb(uri: Uri) = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        background = roundBg(theme.fn, context.dp(10f)); clipToOutline = true
+        Thumbs.into(this, uri, context.dpi(140f))
+    }
+
+    // ---- capturas de tela
+
+    private fun shotView(s: Screenshots.Shot): View = thumb(s.uri).apply {
+        contentDescription = "Captura de tela, ${timeOf(s.time)}"
+        setOnClickListener { host.sendImage(s.uri, s.mime); host.closePanel() }
+    }
+
+    private fun shotStrip() {
+        val ctx = context
+        if (Screenshots.access(ctx) == Screenshots.Access.NONE) {
+            val row = LinearLayout(ctx).apply {
+                orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPressable(theme.card, theme.cardPressed, ctx.dp(12f)); setPadding(ctx.dpi(8f), ctx.dpi(8f), ctx.dpi(12f), ctx.dpi(8f))
+                setOnClickListener { host.askPhotoAccess() }
+            }
+            row.addView(IconButton(ctx, Icons.IMAGE, theme.accent), LayoutParams(ctx.dpi(36f), ctx.dpi(32f)))
+            row.addView(TextView(ctx).apply { text = "Mostrar capturas de tela aqui"; setTextColor(theme.text); textSize = 14f }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(TextView(ctx).apply { text = "Permitir"; setTextColor(theme.accent); textSize = 14f; typeface = Typeface.DEFAULT_BOLD })
+            list.addView(row, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.setMargins(ctx.dpi(3f), ctx.dpi(5f), ctx.dpi(3f), ctx.dpi(2f)) })
+            return
+        }
+        if (shots.isEmpty()) return
+        title("Capturas recentes")
+        val strip = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+        for (s in shots.take(10)) strip.addView(shotView(s), LayoutParams(ctx.dpi(66f), ctx.dpi(92f)).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
+        list.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(strip) })
+    }
+
+    private fun showShots() {
+        val ctx = context
+        when (Screenshots.access(ctx)) {
+            Screenshots.Access.NONE -> { note("Para mostrar suas capturas de tela, o teclado precisa ver as fotos do aparelho. Nada sai do celular.", "Permitir") { host.askPhotoAccess() }; return }
+            Screenshots.Access.PARTIAL -> note("Só aparecem as fotos que você escolheu. Para as novas entrarem sozinhas, permita todas.", "Permitir todas") { host.askPhotoAccess() }
+            else -> { }
+        }
+        if (shots.isEmpty()) { note("Nenhuma captura de tela encontrada."); return }
+        val n = if (landscape) 8 else 4
+        for (chunk in shots.chunked(n)) {
+            val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+            for (s in chunk) row.addView(shotView(s), LayoutParams(0, ctx.dpi(124f), 1f).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
+            repeat(n - chunk.size) { row.addView(View(ctx), LayoutParams(0, 1, 1f).also { it.setMargins(ctx.dpi(3f), 0, ctx.dpi(3f), 0) }) }
+            list.addView(row)
+        }
+    }
+
+    private fun note(s: String, action: String? = null, onClick: () -> Unit = {}) {
+        val ctx = context
+        list.addView(TextView(ctx).apply {
+            text = s; setTextColor(theme.hint); textSize = 14f; gravity = Gravity.CENTER
+            setPadding(ctx.dpi(20f), ctx.dpi(20f), ctx.dpi(20f), ctx.dpi(10f))
+        })
+        if (action != null) list.addView(makeChip(ctx, theme, action, true).apply { setOnClickListener { onClick() } },
+            LayoutParams(ctx.dpi(170f), ctx.dpi(40f)).also { it.gravity = Gravity.CENTER_HORIZONTAL; it.bottomMargin = ctx.dpi(8f) })
     }
 }
 
@@ -382,79 +569,248 @@ class EditPanel(ctx: Context, theme: KbTheme, host: PanelHost) : Panel(ctx, them
     override fun onShow() { selecting = false; selectChip.applyChipStyle(theme, false) }
 }
 
+// ====================================================================== Ajustes rápidos
+
+/** Barra fina entre as ferramentas e as teclas: arraste e veja o teclado mudar de altura na hora. */
+class HeightStrip(ctx: Context, theme: KbTheme, value: Int, private val onChange: (Int) -> Unit, onDone: () -> Unit) : LinearLayout(ctx) {
+    private val label = TextView(ctx).apply { setTextColor(theme.text); textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }
+    private val bar = SeekBar(ctx)
+
+    init {
+        orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        setPadding(ctx.dpi(8f), 0, ctx.dpi(8f), 0)
+        setBackgroundColor(theme.panelBg)
+        val tint = android.content.res.ColorStateList.valueOf(theme.accent)
+        bar.progressTintList = tint; bar.thumbTintList = tint
+        bar.max = Prefs.HEIGHT_MAX - Prefs.HEIGHT_MIN
+        bar.progress = value - Prefs.HEIGHT_MIN
+        label.text = "$value%"
+        bar.contentDescription = "Altura do teclado"
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { label.text = "${p + Prefs.HEIGHT_MIN}%"; onChange(p + Prefs.HEIGHT_MIN) }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        val h = ctx.dpi(36f)
+        addView(label, LayoutParams(ctx.dpi(50f), h))
+        addView(bar, LayoutParams(0, h, 1f))
+        addView(makeChip(ctx, theme, "Padrão").apply { setOnClickListener { bar.progress = 100 - Prefs.HEIGHT_MIN } }, LayoutParams(ctx.dpi(70f), h).also { it.marginStart = ctx.dpi(4f) })
+        addView(makeChip(ctx, theme, "Pronto", true).apply { setOnClickListener { onDone() } }, LayoutParams(ctx.dpi(70f), h).also { it.marginStart = ctx.dpi(6f) })
+    }
+}
+
+/** O que mais se mexe, sem sair da conversa. O resto fica no app. */
+class QuickPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val prefs: Prefs) : Panel(ctx, theme, host, "Ajustes rápidos") {
+    private val col = LinearLayout(ctx).apply { orientation = VERTICAL; setPadding(ctx.dpi(5f), 0, ctx.dpi(5f), ctx.dpi(8f)) }
+
+    init {
+        headerExtra.addView(makeChip(ctx, theme, "Todos os ajustes").apply { setOnClickListener { host.openSettings() } },
+            LayoutParams(ctx.dpi(136f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
+        body.addView(ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(col) }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    override fun onShow() {
+        val ctx = context
+        col.removeAllViews()
+        val themes = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+        val ids = listOf(Themes.SYSTEM, Themes.LIGHT, Themes.DARK) + (if (prefs.photoTs != 0L) listOf(Themes.PHOTO) else emptyList()) + Themes.colors.map { it.id }
+        for (id in ids) themes.addView(ThemeSwatch(ctx, KbTheme.resolve(ctx, prefs, id), Themes.nameOf(id).removePrefix("Igual ao ").replaceFirstChar { it.uppercase() }, prefs.theme == id, theme.text, theme.accent).apply {
+            setOnClickListener { prefs.theme = id }
+        }, LayoutParams(ctx.dpi(74f), ctx.dpi(72f)))
+        col.addView(HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false; addView(themes) })
+
+        val tiles = ArrayList<TextView>()
+        fun toggle(label: String, get: () -> Boolean, set: (Boolean) -> Unit) {
+            tiles += makeChip(ctx, theme, label, get()).apply { textSize = 13f; setOnClickListener { set(!get()); applyChipStyle(theme, get()) } }
+        }
+        tiles += makeChip(ctx, theme, "↕ Altura").apply { textSize = 13f; setOnClickListener { host.openHeight() } }
+        toggle("Nº em cima", { prefs.numberRow }) { prefs.numberRow = it }
+        toggle("Vibração", { prefs.haptic }) { prefs.haptic = it }
+        toggle("Balão", { prefs.keyPreview }) { prefs.keyPreview = it }
+        toggle("Deslizar", { prefs.gestureTyping }) { prefs.gestureTyping = it }
+        toggle("Corretor", { prefs.autocorrect }) { prefs.autocorrect = it }
+        toggle("Sugestões", { prefs.suggestions }) { prefs.suggestions = it }
+        toggle("Globo", { prefs.showGlobe }) { prefs.showGlobe = it }
+        tiles += makeChip(ctx, theme, "Temas…").apply { textSize = 13f; setOnClickListener { host.openSettings("theme") } }
+        for (chunk in tiles.chunked(3)) {
+            val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+            for (t in chunk) row.addView(t, LayoutParams(0, ctx.dpi(42f), 1f).also { it.setMargins(ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f), ctx.dpi(3f)) })
+            col.addView(row)
+        }
+    }
+}
+
+/** Miniatura de um tema: um tecladinho desenhado com as cores (ou a foto) dele. */
+class ThemeSwatch(ctx: Context, private val t: KbTheme, private val name: String, private val selected: Boolean, private val ink: Int, private val ring: Int) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val r = android.graphics.RectF()
+    private val clip = android.graphics.Path()
+    private val back = t.backdrop()
+
+    init { contentDescription = name; isClickable = true }
+
+    override fun onDraw(c: Canvas) {
+        val m = context.dp(5f)
+        val textH = context.dp(18f)
+        r.set(m, m, width - m, height - textH)
+        clip.reset(); clip.addRoundRect(r, context.dp(10f), context.dp(10f), android.graphics.Path.Direction.CW)
+        c.save(); c.clipPath(clip)
+        back.setBounds(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()); back.draw(c)
+        val g = context.dp(3f); val n = 5; val rows = 3
+        val kw = (r.width() - g * (n + 1)) / n; val kh = (r.height() - g * (rows + 1)) / rows
+        p.style = Paint.Style.FILL
+        for (y in 0 until rows) for (x in 0 until n) {
+            p.color = if (y == rows - 1 && x == n - 1) t.accent else if (y == rows - 1 && x == 0) t.fn else t.key
+            val l = r.left + g + x * (kw + g); val tp = r.top + g + y * (kh + g)
+            c.drawRoundRect(l, tp, l + kw, tp + kh, context.dp(2.5f), context.dp(2.5f), p)
+        }
+        c.restore()
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = context.dp(if (selected) 2.5f else 1f)
+        p.color = if (selected) ring else withAlpha(ink, 0x40)
+        c.drawRoundRect(r, context.dp(10f), context.dp(10f), p)
+        p.style = Paint.Style.FILL
+        p.color = if (selected) ring else ink; p.textAlign = Paint.Align.CENTER; p.textSize = context.dp(11f)
+        c.drawText(name, width / 2f, height - context.dp(5f), p)
+    }
+}
+
 // ====================================================================== Emojis
 
+/** Lista completa (Unicode 17) em assets/emojis.txt; só aparecem os que o aparelho sabe desenhar. */
 object EmojiData {
-    private fun l(s: String) = s.split(" ").filter { it.isNotEmpty() }
+    class Emoji(val s: String, val tones: Boolean)
 
-    val categories: List<Pair<String, List<String>>> = listOf(
-        "🕘" to emptyList(),   // recentes (preenchido na hora)
-        "😀" to l("😀 😃 😄 😁 😆 😅 😂 🤣 🥲 ☺️ 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 ☹️ 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🤭 🤫 🤥 😶 😐 😑 😬 🙄 😯 😦 😧 😮 😲 🥱 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👹 👺 🤡 💩 👻 💀 ☠️ 👽 👾 🤖 🎃"),
-        "👍" to l("👋 🤚 🖐️ ✋ 🖖 👌 🤌 🤏 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 🖕 👇 ☝️ 👍 👎 ✊ 👊 🤛 🤜 👏 🙌 👐 🤲 🤝 🙏 ✍️ 💅 🤳 💪 🦾 🦵 🦶 👂 👃 🧠 👀 👁️ 👅 👄 💋 👶 🧒 👦 👧 🧑 👱 👨 👩 🧓 👴 👵 🙍 🙎 🙅 🙆 💁 🙋 🙇 🤦 🤷 👮 💂 👷 🤴 👸 🦸 🦹 🧙 🧚 🧛 🧟 🧞 🧜 🧝 🏃 🚶 💃 🕺 👯 🧘"),
-        "❤️" to l("❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 ☮️ ✝️ ☪️ ☯️ 🔥 ✨ ⭐ 🌟 💫 💥 💢 💦 💨 💤 🎉 🎊 💯 ✅ ❌ ❓ ❗ ‼️ ⚠️ 🚫 ♻️ ➕ ➖ ✖️ ➗ ➡️ ⬅️ ⬆️ ⬇️ ↩️ 🔁 🔔 🔕 🎵 🎶 ✔️ ☑️ 🔴 🟠 🟡 🟢 🔵 🟣 ⚫ ⚪ 🟤 🔺 🔻 💲 ™️ ©️ ®️"),
-        "🐶" to l("🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🐛 🦋 🐌 🐞 🐜 🐢 🐍 🦎 🐙 🦑 🦐 🦀 🐠 🐟 🐬 🐳 🐋 🦈 🐊 🐅 🐆 🦓 🦍 🐘 🦛 🦏 🐪 🦒 🐄 🐎 🐖 🐑 🐐 🦌 🐕 🐩 🐈 🐓 🦃 🐇 🌵 🎄 🌲 🌳 🌴 🌱 🌿 ☘️ 🍀 🍁 🍂 🍃 🌺 🌻 🌹 🌷 🌼 🌸 💐 🍄 🌎 🌍 🌙 ☀️ ⛅ ☁️ ❄️ ☃️ 🌈 ⚡ 🌊"),
-        "🍕" to l("🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🥑 🍆 🥔 🥕 🌽 🌶️ 🥒 🥦 🧄 🧅 🍞 🥐 🥖 🧀 🥚 🍳 🥞 🥓 🥩 🍗 🍖 🌭 🍔 🍟 🍕 🥪 🌮 🌯 🥗 🍝 🍜 🍲 🍛 🍣 🍱 🥟 🍤 🍙 🍚 🍦 🍧 🍨 🍩 🍪 🎂 🍰 🧁 🍫 🍬 🍭 🍮 🍯 🍼 🥛 ☕ 🍵 🥤 🍺 🍻 🥂 🍷 🍸 🍹 🍾 🧊"),
-        "⚽" to l("⚽ 🏀 🏈 ⚾ 🎾 🏐 🏉 🎱 🏓 🏸 🥊 🥋 🎯 ⛳ 🎣 🎮 🕹️ 🎲 🧩 🎭 🎨 🎬 🎤 🎧 🎸 🎹 🥁 🎺 🎷 🏆 🥇 🥈 🥉 🏅 📱 💻 ⌨️ 🖥️ 🖨️ 🖱️ 💾 📷 📹 📺 📻 ⏰ ⌚ 🔋 🔌 💡 🔦 📚 📖 📝 ✏️ 📌 📎 ✂️ 🔒 🔓 🔑 🔨 🔧 ⚙️ 💰 💳 💎 🎁 🎈 📦 ✉️ 🚗 🚕 🚌 🚓 🚑 🚒 🚲 🛵 🏍️ ✈️ 🚀 🚁 ⛵ 🚢 🏠 🏫 🏥 🏢 🌆 🌃 ⛪"),
+    private val tabs = mapOf(
+        "smileys_emotion" to "😀", "people_body" to "👍", "animals_nature" to "🐶", "food_drink" to "🍕", "travel_places" to "🚗",
+        "activities" to "⚽", "objects" to "💡", "symbols" to "❤️", "flags" to "🏁",
     )
+    /** aba 0 = recentes */
+    val icons: List<String> = listOf("🕘") + tabs.values
+    private var cache: List<List<Emoji>>? = null
+
+    /** Fora da thread principal (confere o suporte de quase 2 mil emojis). */
+    @Synchronized fun load(ctx: Context): List<List<Emoji>> {
+        cache?.let { return it }
+        val paint = Paint()
+        val byGroup = HashMap<String, List<Emoji>>()
+        try {
+            var group = ""
+            ctx.assets.open("emojis.txt").bufferedReader().forEachLine { line ->
+                if (line.startsWith("#") && line.length < 40 && !line.contains(' ')) group = line.substring(1)
+                else byGroup[group] = line.split(' ').filter { it.isNotEmpty() }
+                    .map { Emoji(it.removeSuffix("~"), it.endsWith("~")) }.filter { paint.hasGlyph(it.s) }
+            }
+        } catch (_: Exception) { }
+        return tabs.keys.map { byGroup[it] ?: emptyList() }.also { if (byGroup.isNotEmpty()) cache = it }
+    }
+
+    private val toneChars = listOf("🏻", "🏼", "🏽", "🏾", "🏿")
+
+    /** O emoji nos tons de pele (vazio se não tiver). O tom entra logo depois do primeiro símbolo. */
+    fun tones(e: Emoji): List<String> {
+        if (!e.tones) return emptyList()
+        val n = Character.charCount(e.s.codePointAt(0))
+        val rest = e.s.substring(n).removePrefix("\uFE0F")
+        val paint = Paint()
+        val out = toneChars.map { e.s.substring(0, n) + it + rest }
+        return if (out.all { paint.hasGlyph(it) }) listOf(e.s) + out else emptyList()
+    }
 }
 
 class EmojiPanel(ctx: Context, theme: KbTheme, host: PanelHost, private val prefs: Prefs) : Panel(ctx, theme, host, "Emojis") {
 
-    private val cols = if (ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 12 else 8
-    private val grid = LinearLayout(ctx).apply { orientation = VERTICAL; setPadding(ctx.dpi(4f), 0, ctx.dpi(4f), ctx.dpi(4f)) }
-    private val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = false; addView(grid) }
+    private var groups: List<List<EmojiData.Emoji>> = emptyList()
+    private var shown: List<EmojiData.Emoji> = emptyList()
     private val tabs = LinearLayout(ctx).apply { orientation = HORIZONTAL }
-    private var current = 1
+    private val empty = TextView(ctx).apply {
+        text = "Os emojis que você usar aparecem aqui."; setTextColor(theme.hint); textSize = 14f; gravity = Gravity.CENTER
+    }
+    private var tonePopup: PopupWindow? = null
+
+    private val adapter = object : BaseAdapter() {
+        override fun getCount() = shown.size
+        override fun getItem(i: Int) = shown[i]
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getView(i: Int, old: View?, parent: ViewGroup?): View {
+            val v = old as? TextView ?: TextView(ctx).apply {
+                textSize = 25f; gravity = Gravity.CENTER; includeFontPadding = false
+                layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dpi(46f))
+            }
+            v.text = shown[i].s
+            return v
+        }
+    }
+    private val grid = GridView(ctx).apply {
+        numColumns = if (ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 14 else 8
+        isVerticalScrollBarEnabled = false
+        selector = roundBg(theme.keyPressed, ctx.dp(10f))
+        setPadding(ctx.dpi(4f), 0, ctx.dpi(4f), ctx.dpi(4f)); clipToPadding = false
+    }
 
     init {
         val del = makeChip(ctx, theme, "⌫").apply { textSize = 18f; setRepeatAction { host.sendKey(KeyEvent.KEYCODE_DEL) } }
         headerExtra.addView(del, LayoutParams(ctx.dpi(56f), ViewGroup.LayoutParams.MATCH_PARENT).also { it.setMargins(0, ctx.dpi(4f), 0, ctx.dpi(4f)) })
         val col = LinearLayout(ctx).apply { orientation = VERTICAL }
-        col.addView(scroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val area = FrameLayout(ctx)
+        area.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        area.addView(empty, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        col.addView(area, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         col.addView(tabs, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ctx.dpi(40f)))
         body.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        for ((i, cat) in EmojiData.categories.withIndex()) {
-            val t = TextView(ctx).apply {
-                text = cat.first; textSize = 18f; gravity = Gravity.CENTER
-                setOnClickListener { select(i) }
-            }
-            tabs.addView(t, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-        }
+        for ((i, icon) in EmojiData.icons.withIndex())
+            tabs.addView(TextView(ctx).apply { text = icon; textSize = 17f; gravity = Gravity.CENTER; setOnClickListener { select(i) } },
+                LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        grid.adapter = adapter
+        grid.setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let { use(it.s) } }
+        grid.setOnItemLongClickListener { _, v, i, _ -> showTones(v, shown[i]) }
     }
 
     private fun recents() = prefs.recentEmoji.split(" ").filter { it.isNotEmpty() }
 
-    override fun onShow() { select(if (recents().isNotEmpty()) 0 else 1) }
+    private fun use(e: String) {
+        host.commit(e)
+        prefs.recentEmoji = (listOf(e) + recents().filter { it != e }).take(40).joinToString(" ")
+    }
+
+    override fun onShow() {
+        val first = if (recents().isNotEmpty()) 0 else 1
+        select(first)
+        if (groups.isEmpty()) Thread {
+            val g = EmojiData.load(context.applicationContext)
+            uiHandler.post { groups = g; if (current != 0) select(current) }
+        }.start()
+    }
+
+    override fun onHide() { try { tonePopup?.dismiss() } catch (_: Exception) { } }
+
+    private var current = 1
 
     private fun select(i: Int) {
         current = i
-        for (k in 0 until tabs.childCount) {
-            tabs.getChildAt(k).background = if (k == i) roundBg((theme.accent and 0x00FFFFFF) or 0x33000000, context.dp(10f)) else null
-        }
-        val list = if (i == 0) recents() else EmojiData.categories[i].second
-        grid.removeAllViews()
-        val ctx = context
-        if (list.isEmpty()) {
-            grid.addView(TextView(ctx).apply {
-                text = "Os emojis que você usar aparecem aqui."; setTextColor(theme.hint); textSize = 14f; gravity = Gravity.CENTER
-                setPadding(0, ctx.dpi(40f), 0, 0)
-            })
-        }
-        for (chunk in list.chunked(cols)) {
-            val row = LinearLayout(ctx).apply { orientation = HORIZONTAL }
-            for (e in chunk) row.addView(cell(e), LayoutParams(0, ctx.dpi(44f), 1f))
-            repeat(cols - chunk.size) { row.addView(View(ctx), LayoutParams(0, ctx.dpi(44f), 1f)) }
-            grid.addView(row)
-        }
-        scroll.scrollTo(0, 0)
+        for (k in 0 until tabs.childCount) tabs.getChildAt(k).background = if (k == i) roundBg(withAlpha(theme.accent, 0x33), context.dp(10f)) else null
+        shown = if (i == 0) recents().map { EmojiData.Emoji(it, false) } else groups.getOrNull(i - 1) ?: emptyList()
+        empty.visibility = if (i == 0 && shown.isEmpty()) VISIBLE else GONE
+        adapter.notifyDataSetChanged()
+        grid.setSelection(0)
     }
 
-    private fun cell(e: String) = TextView(context).apply {
-        text = e; textSize = 24f; gravity = Gravity.CENTER
-        setPressable(0x00000000, theme.keyPressed, context.dp(10f))
-        setOnClickListener {
-            host.commit(e)
-            prefs.recentEmoji = (listOf(e) + recents().filter { it != e }).take(32).joinToString(" ")
+    private fun showTones(anchor: View, e: EmojiData.Emoji): Boolean {
+        val list = EmojiData.tones(e)
+        if (list.isEmpty()) return false
+        val ctx = context
+        val cell = ctx.dpi(46f); val pad = ctx.dpi(4f)
+        val row = LinearLayout(ctx).apply { orientation = HORIZONTAL; setPadding(pad, pad, pad, pad); background = roundBg(theme.balloon, ctx.dp(14f)) }
+        val pop = PopupWindow(row, cell * list.size + 2 * pad, cell + 2 * pad, false).apply {
+            isOutsideTouchable = true
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            elevation = ctx.dp(6f)
         }
+        for (s in list) row.addView(TextView(ctx).apply {
+            text = s; textSize = 25f; gravity = Gravity.CENTER; includeFontPadding = false
+            setOnClickListener { use(s); try { pop.dismiss() } catch (_: Exception) { } }
+        }, LayoutParams(cell, cell))
+        try { tonePopup?.dismiss(); pop.showAsDropDown(anchor, (anchor.width - pop.width) / 2, -anchor.height - pop.height); tonePopup = pop } catch (_: Exception) { return false }
+        return true
     }
 }

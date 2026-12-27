@@ -9,10 +9,14 @@ Teclado Android simples, feito em Kotlin (sem Compose no teclado, para ficar lev
 - Maiúscula automática, dois espaços viram ponto, deslizar na barra de espaço move o cursor, linha de números opcional
 - **Ferramentas** (botão de quatro quadradinhos à esquerda da barra de sugestões):
   - Deslizar para digitar (swipe) offline
-  - Emojis (com recentes), área de transferência com histórico e itens fixados
+  - Emojis (Unicode 17, tons de pele ao segurar, recentes)
+  - Área de transferência com filtros, imagens, itens fixados e capturas de tela recentes
+  - Altura do teclado e ajustes rápidos sem sair da conversa
   - Tradução offline (ML Kit) do texto do campo ou do trecho selecionado
   - Modo de edição de texto (setas, selecionar, palavra a palavra, início/fim, copiar/colar, desfazer/refazer)
   - Atalho para os ajustes
+
+- **Temas**: cores prontas, cor de destaque e foto de fundo (com ajuste de posição, véu e opacidade das teclas)
 
 ## Como gerar o APK sem PC
 1. Crie um repositório vazio no GitHub e suba todos os arquivos desta pasta.
@@ -29,7 +33,7 @@ Teclado Android simples, feito em Kotlin (sem Compose no teclado, para ficar lev
 - `SettingsActivity.kt`, `Prefs.kt`, `Ui.kt`, `Icons.kt`
 
 ## Privacidade
-- Nada do que você digita sai do aparelho. A permissão de internet existe só para o ML Kit baixar cada idioma de tradução uma vez (≈30 MB).
+- Nada do que você digita sai do aparelho. A permissão de fotos é opcional e só serve para mostrar as capturas de tela no teclado. A de internet existe só para o ML Kit baixar cada idioma de tradução uma vez (≈30 MB).
 - Campos de senha, e-mail e URL não têm sugestões nem aprendizado; modo anônimo dos apps é respeitado.
 
 ## Créditos

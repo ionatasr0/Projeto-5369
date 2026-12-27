@@ -67,6 +67,12 @@ class Predictor(private val ctx: Context) {
     }
 
     @Volatile private var dict: Dict? = null
+    @Volatile private var gestures: Pair<Dict, GestureIndex>? = null
+    /** Só para o deslizar: não espera corretor nem dicionário terminarem o que estão fazendo. */
+    private val gestureExec = Executors.newSingleThreadExecutor { r ->
+        Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY); r.run() }, "joojkeys-gesture").apply { isDaemon = true }
+    }
+    private val previewBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var cacheKey = ""
     @Volatile private var cacheVal: List<String> = emptyList()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -91,7 +97,12 @@ class Predictor(private val ctx: Context) {
                 ctx.assets.open("words_$lang.txt").bufferedReader().useLines { seq -> seq.forEach { if (it.isNotEmpty()) list.add(it) } }
                 val words = list.toTypedArray()
                 val plain = Array(words.size) { stripAccents(words[it]) }
-                if (loadedLang == lang) dict = Dict(words, plain)
+                if (loadedLang == lang) {
+                    val d = Dict(words, plain)
+                    dict = d
+                    val gi = GestureIndex(words, plain, d.bestByPlain)
+                    if (loadedLang == lang) { gestures = d to gi; warmUp(gi) }
+                }
             } catch (e: Exception) { /* sem dicionário: teclado segue funcionando, só sem sugestões */ }
         }
     }
@@ -271,17 +282,65 @@ class Predictor(private val ctx: Context) {
 
     // ------------------------------------------------------------------ próxima palavra
 
-    /** Deslizar para digitar: decodifica o traço fora da thread principal. */
+    /** Roda o decodificador algumas vezes no vazio: o Android otimiza o código antes do primeiro deslize de verdade. */
+    private fun warmUp(gi: GestureIndex) {
+        gestureExec.execute {
+            try {
+                val c = HashMap<Char, FloatArray>()
+                keyPos.forEach { (ch, p) -> c[ch] = floatArrayOf(p.first + 0.5f, p.second + 0.5f) }
+                for (w in listOf("casa", "voce", "porque", "minha", "entao", "teste")) for (n in 0..2)
+                    GestureDecoder.decode(FloatArray(w.length) { c[w[it]]!![0] }, FloatArray(w.length) { c[w[it]]!![1] }, c, gi, emptyMap(), emptyMap(), 4)
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun decode(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>, prev: String?): List<String> {
+        val (d, gi) = gestures ?: return emptyList()
+        return try {
+            val extra = HashMap<String, Int>()
+            userWords.forEach { (w, c) -> if (c >= 2 && !d.rank.containsKey(w)) extra[w] = 3000 }
+            val nb = HashMap<String, Int>()
+            prev?.let { pw -> bigrams[pw.lowercase()]?.forEach { (w, c) -> nb[stripAccents(w)] = c } }
+            val r = GestureDecoder.decode(xs, ys, centers, gi, extra, nb, 4)
+            val top = r.firstOrNull() ?: return r
+            // mesmo traço, outro acento ("esta" / "está"): oferece como primeira alternativa
+            val twin = twinOf(d, top) ?: return r
+            (listOf(top, twin) + r.drop(1).filter { it != twin }).take(4)
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun twinOf(d: Dict, word: String): String? {
+        val p = stripAccents(word)
+        val order = d.sortedByPlain
+        var lo = 0; var hi = order.size
+        while (lo < hi) { val mid = (lo + hi) ushr 1; if (d.plain[order[mid]] < p) lo = mid + 1 else hi = mid }
+        var best = Int.MAX_VALUE
+        while (lo < order.size && d.plain[order[lo]] == p) { if (d.words[order[lo]] != word && order[lo] < best) best = order[lo]; lo++ }
+        return if (best < 8000) d.words[best] else null
+    }
+
+    /**
+     * Decodifica o traço. Espera um instante pelo resultado para a palavra entrar antes de qualquer outra
+     * tecla; se o aparelho estiver engasgado, entrega assim que ficar pronto em vez de travar o teclado.
+     */
     fun decodeGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>, prev: String?, done: (List<String>) -> Unit) {
-        io.execute {
-            val d = dict
-            val r = if (d == null) emptyList() else try {
-                val extra = HashMap<String, Int>()
-                userWords.forEach { (w, c) -> if (c >= 2 && w.all { it.isLetter() }) extra[w] = 3000 }
-                val nb = HashMap<String, Int>()
-                prev?.let { pw -> bigrams[pw.lowercase()]?.forEach { (w, c) -> nb[stripAccents(w)] = c } }
-                GestureDecoder.decode(xs, ys, centers, d.words, d.plain, d.bestByPlain, extra, nb, 4)
-            } catch (_: Exception) { emptyList() }
+        val f = gestureExec.submit(java.util.concurrent.Callable { decode(xs, ys, centers, prev) })
+        val now = try { f.get(120, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            catch (_: java.util.concurrent.TimeoutException) { null }
+            catch (_: Exception) { emptyList() }
+        if (now != null) { done(now); return }
+        gestureExec.execute {
+            val r = try { f.get() } catch (_: Exception) { emptyList() }
+            mainHandler.post { done(r) }
+        }
+    }
+
+    /** Palpite com o dedo ainda na tela. Se já tem um rodando, pula este. */
+    fun previewGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>, prev: String?, done: (List<String>) -> Unit) {
+        if (!previewBusy.compareAndSet(false, true)) return
+        gestureExec.execute {
+            val r = decode(xs, ys, centers, prev)
+            previewBusy.set(false)
             mainHandler.post { done(r) }
         }
     }

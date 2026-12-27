@@ -42,11 +42,25 @@ class Prefs(ctx: Context) {
     var spaceSwipe by BoolPref(sp, "spaceSwipe", true)
     var doubleSpacePeriod by BoolPref(sp, "doubleSpacePeriod", true)
 
-    /** 0 = seguir o sistema, 1 = claro, 2 = escuro */
-    var theme by IntPref(sp, "theme", 0)
+    var screenshots by BoolPref(sp, "screenshots", true)
 
-    /** Altura das teclas em % (80..130) */
+    /** Ver [Themes]: 0 = seguir o sistema, 1 = claro, 2 = escuro, 3 = foto, 10+ = cores prontas */
+    var theme by IntPref(sp, "theme", 0)
+    /** Cor de destaque (0 = a do tema) */
+    var accent by IntPref(sp, "accent", 0)
+
+    // tema com foto
+    var photoTs by LongPref(sp, "photoTs", 0L)
+    var photoDim by IntPref(sp, "photoDim", 30)          // 0..80 %
+    var photoPos by IntPref(sp, "photoPos", 50)          // 0 = topo da foto, 100 = base
+    var photoKeys by IntPref(sp, "photoKeys", 50)        // opacidade das teclas, 0..100 %
+    var photoDark by BoolPref(sp, "photoDark", true)     // teclas escuras ou claras
+
+    /** Altura das teclas em % ([HEIGHT_MIN]..[HEIGHT_MAX]), separada para em pé e deitado */
     var heightPct by IntPref(sp, "heightPct", 100)
+    var heightPctLand by IntPref(sp, "heightPctLand", 100)
+    /** Tamanho do balão em % (80..140) */
+    var balloonPct by IntPref(sp, "balloonPct", 100)
 
     /** "pt" ou "en" */
     var recentEmoji by StrPref(sp, "recentEmoji", "")
@@ -59,4 +73,16 @@ class Prefs(ctx: Context) {
     var clearClipboardTs by LongPref(sp, "clearClipboardTs", 0L)
     var appliedClearLearnedTs by LongPref(sp, "appliedClearLearnedTs", 0L)
     var appliedClearClipboardTs by LongPref(sp, "appliedClearClipboardTs", 0L)
+
+    /** Muda quando qualquer coisa do visual muda. */
+    fun themeSig(night: Boolean) = "$theme|$accent|$photoTs|$photoDim|$photoPos|$photoKeys|$photoDark|${theme == 0 && night}"
+
+    fun listen(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
+    fun unlisten(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)
+
+    companion object {
+        const val HEIGHT_MIN = 70
+        const val HEIGHT_MAX = 150
+        val THEME_KEYS = setOf("theme", "accent", "photoTs", "photoDim", "photoPos", "photoKeys", "photoDark")
+    }
 }

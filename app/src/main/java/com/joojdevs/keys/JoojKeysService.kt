@@ -1,10 +1,16 @@
 package com.joojdevs.keys
 
+import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
@@ -13,10 +19,15 @@ import android.view.ViewGroup
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
 import android.inputmethodservice.InputMethodService
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.Toast
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import java.io.File
 
 /** O teclado em si: recebe as teclas, aplica corretor/sugestões e conversa com o app que está digitando. */
 class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.Listener, PanelHost {
@@ -33,6 +44,21 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     }
 
     private var uiTheme = KbTheme(false)
+    private var themeSig = ""
+    private var rootView: LinearLayout? = null
+    private var heightStrip: HeightStrip? = null
+    /** Mudou algo nos ajustes (no app ou no painel rápido): aplica na hora, sem precisar reabrir o teclado. */
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (kb == null) return@OnSharedPreferenceChangeListener
+        when (key) {
+            in Prefs.THEME_KEYS -> { uiPost.removeCallbacks(rebuildTheme); uiPost.postDelayed(rebuildTheme, 60) }
+            "heightPct", "heightPctLand", "haptic", "keyPreview", "balloonPct", "spaceSwipe", "gestureTyping" -> applyPrefsToView()
+            "numberRow", "showGlobe" -> { applyLayout(); fitPanel() }
+            "autocorrect", "suggestions", "learn" -> { classifyField(currentInputEditorInfo); refreshSuggestions() }
+        }
+    }
+    private val uiPost = Handler(Looper.getMainLooper())
+    private val rebuildTheme = Runnable { if (isInputViewShown && prefs.themeSig(KbTheme.isNight(this)) != themeSig) reloadTheme() }
     private var kb: KeyboardView? = null
     private var top: TopBar? = null
     private var content: FrameLayout? = null
@@ -62,6 +88,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private var gestureAlts: List<String> = emptyList()
     /** Depois de deslizar, a próxima letra tocada ganha um espaço antes (como no Gboard/Samsung). */
     private var phantomSpace = false
+    private var gestureCount = 0
 
     // ------------------------------------------------------------------ ciclo de vida
 
@@ -74,10 +101,13 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         predictor.setLanguage(lang)
         clipManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipManager?.addPrimaryClipChangedListener(clipListener)
+        prefs.listen(prefListener)
     }
 
     override fun onDestroy() {
         clipManager?.removePrimaryClipChangedListener(clipListener)
+        prefs.unlisten(prefListener)
+        uiPost.removeCallbacks(rebuildTheme)
         predictor.save()
         super.onDestroy()
     }
@@ -85,7 +115,9 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     override fun onEvaluateFullscreenMode() = false
 
     override fun onCreateInputView(): View {
-        uiTheme = KbTheme.resolve(this, prefs.theme)
+        uiTheme = KbTheme.resolve(this, prefs)
+        themeSig = prefs.themeSig(KbTheme.isNight(this))
+        heightStrip = null
         panels.clear(); panel = null; panelKind = -1
         val t = TopBar(this)
         t.theme = uiTheme
@@ -96,7 +128,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         frame.addView(k, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(uiTheme.bg)
+        root.background = uiTheme.backdrop()
+        rootView = root
         root.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         top = t; kb = k; content = frame
@@ -118,13 +151,37 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         k.showPreview = prefs.keyPreview
         k.spaceSwipe = prefs.spaceSwipe
         k.gestureTyping = prefs.gestureTyping && gestureField
-        k.rowHeightPx = dp(if (landscape) 34f else 52f) * (prefs.heightPct.coerceIn(80, 130) / 100f)
+        k.balloonScale = prefs.balloonPct.coerceIn(80, 140) / 100f
+        val pct = if (landscape) prefs.heightPctLand else prefs.heightPct
+        k.rowHeightPx = dp(if (landscape) 34f else 52f) * (pct.coerceIn(Prefs.HEIGHT_MIN, Prefs.HEIGHT_MAX) / 100f)
+        fitPanel()
+    }
+
+    private fun panelHeight(): Int = maxOf(kb?.contentHeight() ?: 0, dp(if (landscape) 170f else 220f).toInt())
+
+    private fun fitPanel() {
+        val p = panel ?: return
+        val lp = p.layoutParams ?: return
+        if (lp.height != panelHeight()) { lp.height = panelHeight(); p.layoutParams = lp }
+    }
+
+    /** Remonta a janela com as cores novas e volta para o painel que estava aberto. */
+    private fun reloadTheme() {
+        val kind = panelKind
+        setInputView(onCreateInputView())
+        setEnterKey(currentInputEditorInfo)
+        styleNavBar()
+        refreshSuggestions()
+        if (kind >= 0) openPanel(kind)
     }
 
     private fun dp(v: Float) = v * resources.displayMetrics.density
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (kb == null) return
+        closePanel(true)
+        panels.clear()            // as colunas dos painéis dependem da orientação
         applyPrefsToView()
         applyLayout()
     }
@@ -162,8 +219,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        val wanted = KbTheme.resolve(this, prefs.theme)
-        if (wanted.dark != uiTheme.dark) setInputView(onCreateInputView())
+        if (prefs.themeSig(KbTheme.isNight(this)) != themeSig) setInputView(onCreateInputView())
         lang = prefs.language
         predictor.setLanguage(lang)
         closePanel(true)
@@ -303,15 +359,29 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     override fun onGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>) {
         val ic = currentInputConnection ?: return
+        gestureCount++
         val capMode = shift
         val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
-        val (cur, cs) = trailingToken(before)
+        val cur = trailingToken(before).first
         val prev = if (cur.isEmpty()) prevWordOf(before, before.length) else cur
         predictor.decodeGesture(xs, ys, centers, prev) { res -> commitGesture(res, capMode) }
     }
 
+    override fun onGesturePreview(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>) {
+        if (!suggestOn) return
+        val before = currentInputConnection?.getTextBeforeCursor(48, 0)?.toString() ?: ""
+        val cur = trailingToken(before).first
+        val prev = if (cur.isEmpty()) prevWordOf(before, before.length) else cur
+        val id = gestureCount
+        predictor.previewGesture(xs, ys, centers, prev) { res ->
+            if (id != gestureCount || res.isEmpty()) return@previewGesture     // já soltou o dedo
+            fun s(i: Int) = res.getOrNull(i)?.let { Slot(if (shift == 1) it.replaceFirstChar { c -> c.uppercase() } else it, bold = i == 0) }
+            top?.setSlots(listOf(s(1), s(0), s(2)))
+        }
+    }
+
     private fun commitGesture(res: List<String>, capMode: Int) {
-        if (res.isEmpty()) return
+        if (res.isEmpty()) { refreshSuggestions(); return }
         val ic = currentInputConnection ?: return
         fun cased(w: String) = when (capMode) { 2 -> w.uppercase(); 1 -> w.replaceFirstChar { it.uppercase() }; else -> w }
         val word = cased(res[0])
@@ -481,7 +551,8 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private fun finishWord(ic: InputConnection, sep: String, commitSep: Boolean) {
         val before = ic.getTextBeforeCursor(48, 0)?.toString() ?: ""
         val (word, start) = trailingToken(before)
-        val fix = if (word.isNotEmpty() && word != gestureWord) autoCorrectFor(word, before) else null
+        val swiped = word.isNotEmpty() && word == gestureWord       // já foi aprendida ao deslizar
+        val fix = if (word.isNotEmpty() && !swiped) autoCorrectFor(word, before) else null
         gestureWord = null
         if (fix != null && fix != word) {
             ic.deleteSurroundingText(word.length, 0)
@@ -489,7 +560,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
             lastCorrection = if (commitSep) Correction(word, fix, sep) else null
             if (learnOn) predictor.learn(fix, prevWordOf(before, start))
         } else {
-            if (learnOn && word.length >= 2 && word.none { it.isDigit() }) predictor.learn(word, prevWordOf(before, start))
+            if (learnOn && !swiped && word.length >= 2 && word.none { it.isDigit() }) predictor.learn(word, prevWordOf(before, start))
             if (commitSep) {
                 if (justAutoSpaced && sep.length == 1 && sep[0] in ".,!?;:" && before.endsWith(" ")) ic.deleteSurroundingText(1, 0)
                 ic.commitText(sep, 1)
@@ -590,11 +661,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     override fun onTool(id: Int) {
         when (id) {
-            TopBar.TOOL_SETTINGS -> {
-                closePanel(true)
-                val i = Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(i)
-            }
+            TopBar.TOOL_HEIGHT -> if (heightStrip != null) closeHeight() else openHeight()
             else -> if (panelKind == id) closePanel(false) else openPanel(id)
         }
     }
@@ -602,10 +669,12 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     private fun openPanel(id: Int) {
         val frame = content ?: return
         val k = kb ?: return
+        closeHeight()
         val p = panels.getOrPut(id) {
             when (id) {
                 TopBar.TOOL_EMOJI -> EmojiPanel(this, uiTheme, this, prefs)
-                TopBar.TOOL_CLIPBOARD -> ClipboardPanel(this, uiTheme, this, clipStore) { prefs.clipboardHistory }
+                TopBar.TOOL_CLIPBOARD -> ClipboardPanel(this, uiTheme, this, clipStore, prefs)
+                TopBar.TOOL_SETTINGS -> QuickPanel(this, uiTheme, this, prefs)
                 TopBar.TOOL_TRANSLATE -> TranslatePanel(this, uiTheme, this, prefs)
                 else -> EditPanel(this, uiTheme, this)
             }
@@ -613,7 +682,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
         panel?.let { it.onHide(); frame.removeView(it) }
         k.dismissPopups()
         k.visibility = View.INVISIBLE
-        frame.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(k.contentHeight(), dp(200f).toInt())))
+        frame.addView(p, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, panelHeight()))
         panel = p
         panelKind = id
         top?.activeTool = id
@@ -623,6 +692,7 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
 
     private fun closePanel(exitTools: Boolean) {
         val frame = content
+        closeHeight()
         panel?.let { it.onHide(); frame?.removeView(it) }
         panel = null
         panelKind = -1
@@ -648,4 +718,69 @@ class JoojKeysService : InputMethodService(), KeyboardView.Listener, TopBar.List
     }
 
     override fun closePanel() = closePanel(true)
+
+    override fun openHeight() {
+        closePanel(false)
+        val root = rootView ?: return
+        val strip = HeightStrip(this, uiTheme, if (landscape) prefs.heightPctLand else prefs.heightPct,
+            { if (landscape) prefs.heightPctLand = it else prefs.heightPct = it }) { closeHeight(); top?.toolsMode = false }
+        heightStrip = strip
+        root.addView(strip, 1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48f).toInt()))
+        top?.toolsMode = true
+        top?.activeTool = TopBar.TOOL_HEIGHT
+    }
+
+    private fun closeHeight() {
+        val s = heightStrip ?: return
+        rootView?.removeView(s)
+        heightStrip = null
+        top?.activeTool = -1
+    }
+
+    override fun openSettings(page: String?) {
+        closePanel(true)
+        startActivity(Intent(this, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("page", page))
+    }
+
+    override fun askPhotoAccess() {
+        closePanel(true)
+        startActivity(Intent(this, PhotoPermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    override fun sendImage(uri: Uri, mime: String) {
+        val field = currentInputEditorInfo
+        Thumbs.exec.execute {
+            val shared = try { shareable(uri, mime) } catch (_: Exception) { null }
+            uiPost.post {
+                if (shared == null) { toast("Não consegui abrir essa imagem."); return@post }
+                val desc = ClipDescription("imagem", arrayOf(mime))
+                val ic = currentInputConnection
+                val accepts = field === currentInputEditorInfo && field?.contentMimeTypes?.any { ClipDescription.compareMimeTypes(mime, it) } == true
+                val sent = accepts && ic != null && try {
+                    ic.commitContent(InputContentInfo(shared, desc, null), InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+                } catch (_: Exception) { false }
+                if (!sent) {
+                    try {
+                        clipManager?.setPrimaryClip(ClipData.newUri(contentResolver, "imagem", shared))
+                        toast("Este app não aceita imagem do teclado. Copiei: segure no campo e toque em Colar.")
+                    } catch (_: Exception) { toast("Este app não aceita imagem do teclado.") }
+                }
+            }
+        }
+    }
+
+    /** Endereço que o outro app pode ler. Prints são copiados para o cache (guarda só os últimos). */
+    private fun shareable(uri: Uri, mime: String): Uri {
+        val file = if (uri.scheme == "file") File(uri.path!!) else {
+            val dir = File(cacheDir, "shots").apply { mkdirs() }
+            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.delete() }
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "png"
+            File(dir, "captura_${uri.lastPathSegment}.$ext").also { f ->
+                contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+            }
+        }
+        return FileProvider.getUriForFile(this, "$packageName.files", file)
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 }

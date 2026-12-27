@@ -33,11 +33,18 @@ class KeyboardView(ctx: Context) : View(ctx) {
         fun onCursor(delta: Int)
         fun onGlobeLong()
         fun onGesture(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>)
+        /** Enquanto o dedo ainda desliza: palpite ao vivo na barra. */
+        fun onGesturePreview(xs: FloatArray, ys: FloatArray, centers: Map<Char, FloatArray>)
     }
 
+    private val balloonCache = HashMap<String, android.graphics.Bitmap>()
     var listener: Listener? = null
     var theme: KbTheme = KbTheme(false)
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; balloonCache.clear(); invalidate() }
+    /** false = só amostra (tela de temas): não reage a toques */
+    var interactive = true
+    /** 1 = tamanho normal do balão */
+    var balloonScale = 1f
     var haptic = true
     var showPreview = true
     var spaceSwipe = true
@@ -107,7 +114,6 @@ class KeyboardView(ctx: Context) : View(ctx) {
     // popups
     var globeOnSpace = false
     private var altGen = 0
-    private val balloonCache = HashMap<String, android.graphics.Bitmap>()
     private class Balloon(val owner: Ptr, val bmp: android.graphics.Bitmap, val x: Float, val y: Float, val shownAt: Long) {
         var expire: Runnable? = null
     }
@@ -120,6 +126,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     }
     private val trailPath = Path()
     private var letterPitch = 1f
+    private var lastPreviewAt = 0L
     private var overlayX = 0
     private var overlayY = 0
     private val MIN_BALLOON_MS = 70L
@@ -189,7 +196,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
     private fun shifted(s: String) = if (shiftState != 0) s.uppercase() else s
 
     override fun onDraw(c: Canvas) {
-        c.drawColor(theme.bg)
+        if (theme.photo == null) c.drawColor(theme.bg)   // com foto, o fundo é desenhado por trás de tudo
         val pressedKrs = ArrayList<KR>(4)
         for (i in 0 until ptrs.size()) ptrs.valueAt(i).let { if (!it.gesture) it.kr?.let { k -> pressedKrs.add(k) } }
 
@@ -206,9 +213,11 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 else -> if (pressed) theme.keyPressed else theme.key
             }
             // sombrinha embaixo (dá relevo sem custo)
-            fill.color = theme.shadow
-            rectF.set(kr.l, kr.t + ctxDp(1f), kr.r, kr.b + ctxDp(1f))
-            c.drawRoundRect(rectF, radius, radius, fill)
+            if (theme.shadow != 0) {
+                fill.color = theme.shadow
+                rectF.set(kr.l, kr.t + ctxDp(1f), kr.r, kr.b + ctxDp(1f))
+                c.drawRoundRect(rectF, radius, radius, fill)
+            }
             fill.color = bg
             rectF.set(kr.l, kr.t, kr.r, kr.b)
             c.drawRoundRect(rectF, radius, radius, fill)
@@ -280,15 +289,22 @@ class KeyboardView(ctx: Context) : View(ctx) {
     // ------------------------------------------------------------------ toque
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!interactive) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = e.actionIndex
                 down(e.getPointerId(i), e.getX(i), e.getY(i))
             }
-            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) move(e.getPointerId(i), e.getX(i), e.getY(i))
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) {
+                // o Android junta vários pontos num evento só; sem os do meio, traço rápido vira linha torta
+                val p = ptrs.get(e.getPointerId(i))
+                if (p != null && p.canGesture && p.alt == null)
+                    for (h in 0 until e.historySize) p.addPt(e.getHistoricalX(i, h), e.getHistoricalY(i, h))
+                move(e.getPointerId(i), e.getX(i), e.getY(i))
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val i = e.actionIndex
-                up(e.getPointerId(i), e.getX(i))
+                up(e.getPointerId(i), e.getX(i), e.getY(i))
             }
             MotionEvent.ACTION_CANCEL -> cancelAll()
         }
@@ -364,7 +380,14 @@ class KeyboardView(ctx: Context) : View(ctx) {
                 dismissPreviewFor(p, false)
                 invalidateKey(kr)
             }
-            if (p.gesture) { invalidate(); return }
+            if (p.gesture) {
+                invalidate()
+                val now = android.os.SystemClock.uptimeMillis()
+                if (p.gn >= 8 && now - lastPreviewAt > 90) { lastPreviewAt = now; sendTrace(p, true) }
+                return
+            }
+            // começou a andar: não abre os acentos no meio do deslize
+            if (hypot(x - p.downX, y - p.downY) > letterPitch * 0.4f) p.longR?.let { handler.removeCallbacks(it) }
         }
 
         if (kr.key.isChar) {
@@ -381,25 +404,15 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
     }
 
-    private fun up(id: Int, x: Float) {
+    private fun up(id: Int, x: Float, y: Float) {
         val p = ptrs.get(id) ?: return
         ptrs.remove(id)
         p.longR?.let { handler.removeCallbacks(it) }
         p.repeatR?.let { handler.removeCallbacks(it) }
         if (p.gesture) {
             invalidate()
-            if (p.gn >= 2 && krows.isNotEmpty()) {
-                val rh = rowHeightPx
-                val xs = FloatArray(p.gn) { p.gx[it] / letterPitch }
-                val ys = FloatArray(p.gn) { (p.gy[it] - padTop) / rh }
-                val centers = HashMap<Char, FloatArray>(32)
-                for (row in krows) for (k in row) {
-                    val l = k.key.label
-                    if (k.key.isChar && l.length == 1 && l[0] in 'a'..'z')
-                        centers[l[0]] = floatArrayOf((k.l + k.r) / 2 / letterPitch, ((k.t + k.b) / 2 - padTop) / rh)
-                }
-                listener?.onGesture(xs, ys, centers)
-            }
+            p.addPt(x, y)
+            sendTrace(p, false)
             return
         }
         val kr = p.kr
@@ -418,6 +431,21 @@ class KeyboardView(ctx: Context) : View(ctx) {
             }
         }
         dismissPreviewFor(p, true)
+    }
+
+    /** Entrega o traço em unidades de tecla, para o decodificador não depender do tamanho da tela. */
+    private fun sendTrace(p: Ptr, preview: Boolean) {
+        if (p.gn < 2 || krows.isEmpty()) return
+        val rh = rowHeightPx
+        val xs = FloatArray(p.gn) { p.gx[it] / letterPitch }
+        val ys = FloatArray(p.gn) { (p.gy[it] - padTop) / rh }
+        val centers = HashMap<Char, FloatArray>(32)
+        for (row in krows) for (k in row) {
+            val l = k.key.label
+            if (k.key.isChar && l.length == 1 && l[0] in 'a'..'z')
+                centers[l[0]] = floatArrayOf((k.l + k.r) / 2 / letterPitch, ((k.t + k.b) / 2 - padTop) / rh)
+        }
+        if (preview) listener?.onGesturePreview(xs, ys, centers) else listener?.onGesture(xs, ys, centers)
     }
 
     private fun cancelAll() {
@@ -440,16 +468,22 @@ class KeyboardView(ctx: Context) : View(ctx) {
         }
     }
 
-    private fun renderBalloon(path: Path, label: String, textX: Float, textY: Float, pw: Int, ph: Int, pad: Float): android.graphics.Bitmap {
+    private fun renderBalloon(path: Path, label: String, textX: Float, bubbleH: Float, pw: Int, ph: Int, pad: Float): android.graphics.Bitmap {
         val bm = android.graphics.Bitmap.createBitmap(pw, ph, android.graphics.Bitmap.Config.ARGB_8888)
         val c = Canvas(bm)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.color = theme.balloon
-        paint.setShadowLayer(context.dp(3f), 0f, context.dp(1f), theme.shadow)
+        paint.setShadowLayer(context.dp(6f), 0f, context.dp(2f), theme.balloonShadow)
         c.translate(pad, pad)
         c.drawPath(path, paint)
-        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = theme.balloonText; textSize = context.sp(34f) }
-        c.drawText(label, textX, textY, tp)
+        paint.clearShadowLayer()
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = context.dp(1f)
+        paint.color = theme.balloonLine
+        c.drawPath(path, paint)
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; color = theme.balloonText; textSize = bubbleH * 0.66f }
+        val fm = tp.fontMetrics
+        c.drawText(label, textX, bubbleH * 0.52f - (fm.ascent + fm.descent) / 2, tp)
         return bm
     }
 
@@ -457,14 +491,18 @@ class KeyboardView(ctx: Context) : View(ctx) {
         if (windowToken == null) return
         val keyW = kr.r - kr.l
         val keyH = kr.b - kr.t
-        val ext = ctxDp(12f)
-        val extL = min(ext, max(0f, kr.l - ctxDp(2f)))
-        val extR = min(ext, max(0f, width - kr.r - ctxDp(2f)))
-        val bh = keyH * 1.12f
+        // sobra dos lados; perto da borda da tela, o que falta de um lado vai para o outro
+        val ext = ctxDp(17f) * balloonScale
+        val roomL = max(0f, kr.l - ctxDp(3f))
+        val roomR = max(0f, width - kr.r - ctxDp(3f))
+        var extL = min(ext, roomL)
+        var extR = min(ext, roomR)
+        if (extL < ext) extR = min(roomR, extR + (ext - extL)) else if (extR < ext) extL = min(roomL, extL + (ext - extR))
+        val bh = max(keyH * 1.42f, ctxDp(54f)) * balloonScale
         val w = keyW + extL + extR
         val h = bh + keyH
-        val pad = ctxDp(5f)
-        val rad = ctxDp(11f)
+        val pad = ctxDp(10f)
+        val rad = ctxDp(13f)
         val rk = radius
         val neck = keyH * 0.32f
         val kl = extL
@@ -493,7 +531,7 @@ class KeyboardView(ctx: Context) : View(ctx) {
         var bm = balloonCache[ck]
         if (bm == null) {
             if (balloonCache.size > 90) { balloonCache.clear() }
-            bm = renderBalloon(path, lbl, kl + keyW / 2, bh * 0.5f + ctxDp(12f), pw, ph, pad)
+            bm = renderBalloon(path, lbl, w / 2, bh, pw, ph, pad)
             balloonCache[ck] = bm
         }
         // cabe o balão da fileira de cima, que sai para fora do teclado
@@ -573,17 +611,20 @@ class KeyboardView(ctx: Context) : View(ctx) {
         private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
         private val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
         private val r = RectF()
-        private val pad = c.dp(5f)
+        private val pad = c.dp(10f)
         init { setLayerType(LAYER_TYPE_SOFTWARE, null) }
 
         override fun onDraw(c: Canvas) {
             val w = items.size * cellW
             val h = height - 2 * pad
             bg.color = theme.balloon
-            bg.setShadowLayer(context.dp(3f), 0f, context.dp(1f), theme.shadow)
+            bg.setShadowLayer(context.dp(6f), 0f, context.dp(2f), theme.balloonShadow)
             r.set(pad, pad, pad + w, pad + h)
             c.drawRoundRect(r, context.dp(12f), context.dp(12f), bg)
             bg.clearShadowLayer()
+            bg.style = Paint.Style.STROKE; bg.strokeWidth = context.dp(1f); bg.color = theme.balloonLine
+            c.drawRoundRect(r, context.dp(12f), context.dp(12f), bg)
+            bg.style = Paint.Style.FILL
             for ((i, s) in items.withIndex()) {
                 val l = pad + i * cellW
                 if (i == selected) {
@@ -591,8 +632,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
                     r.set(l + context.dp(3f), pad + context.dp(3f), l + cellW - context.dp(3f), pad + h - context.dp(3f))
                     c.drawRoundRect(r, context.dp(9f), context.dp(9f), bg)
                 }
-                tp.color = if (i == selected) theme.onAccent else theme.text
-                tp.textSize = context.sp(22f)
+                tp.color = if (i == selected) theme.onAccent else theme.balloonText
+                tp.textSize = context.dp(25f)
                 val fm = tp.fontMetrics
                 c.drawText(s, l + cellW / 2, pad + h / 2 - (fm.ascent + fm.descent) / 2, tp)
             }
@@ -627,8 +668,8 @@ class KeyboardView(ctx: Context) : View(ctx) {
         av.selected = if (altReversed) n - 1 else 0
         av.invalidate()
 
-        val pad = ctxDp(5f)
-        val barH = ctxDp(52f)
+        val pad = ctxDp(10f)
+        val barH = ctxDp(58f)
         getLocationInWindow(loc)
         val px = (loc[0] + barLeft - pad).toInt()
         val py = (loc[1] + kr.t - barH - ctxDp(8f) - pad).toInt()
